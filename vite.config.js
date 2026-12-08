@@ -15,7 +15,7 @@ export default defineConfig({
     VitePWA({
       registerType: 'prompt',
       injectRegister: 'auto',
-      includeAssets: ['favicon.ico', 'pwa-512x512.svg', 'pwa-192x192.png', 'pwa-512x512.png'],
+      includeAssets: ['favicon.ico', 'apple-touch-icon.png', 'pwa-512x512.svg', 'pwa-192x192.png', 'pwa-512x512.png'],
       manifest: {
         name: 'Finca Manager',
         short_name: 'FincaMgr',
