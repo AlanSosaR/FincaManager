@@ -1063,6 +1063,9 @@ document.addEventListener('DOMContentLoaded', () => {
             container.classList.remove('m3-screen-enter');
             void container.offsetWidth;
             container.classList.add('m3-screen-enter');
+            const clearEnter = () => container.classList.remove('m3-screen-enter');
+            container.addEventListener('animationend', clearEnter, { once: true });
+            setTimeout(clearEnter, 260);
         }
         document.querySelectorAll('.nav-link').forEach(l => l.classList.remove('active'));
         
