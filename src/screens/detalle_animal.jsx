@@ -939,8 +939,14 @@ function setupEventListeners(animalId, container, sellMode) {
                 }
                 await Promise.all([
                     restFetch(delVacUrl, { method: 'DELETE' }).catch(() => []),
-                    restFetch(delFumUrl, { method: 'DELETE' }).catch(() => [])
+                    restFetch(delFumUrl, { method: 'DELETE' }).catch(() => []),
+                    restFetch(`/rest/v1/notifications?ref_id=eq.${encodeURIComponent(animalId)}&read=eq.false`, {
+                        method: 'PATCH',
+                        body: JSON.stringify({ read: true }),
+                    }).catch(() => []),
                 ]);
+                localStorage.removeItem(`push_parto_ts_${animalId}`);
+                localStorage.removeItem(`wa_parto_ts_${animalId}`);
 
                 showSnackbar('Venta registrada');
 

@@ -318,6 +318,12 @@ async function emitModuleAlert({ empresaId, type, title, body, url, refId, dedup
   return true;
 }
 
+function isAnimalOutOfInventory(animal) {
+  if (!animal) return true;
+  const st = String(animal.estado || '').trim().toLowerCase();
+  return st === 'vendido' || st === 'muerto' || st === 'fallecido' || st === 'baja';
+}
+
 export async function checkPushAlerts(opts = {}) {
   if (localStorage.getItem('push_notifications_enabled') === '0') return;
   const empresaId = window._currentEmpresaId || localStorage.getItem('current_empresa_id');
@@ -419,19 +425,24 @@ export async function checkPushAlerts(opts = {}) {
 
     const [preneces, animales] = await Promise.all([
       restFetch(`/rest/v1/animal_preñez?empresa_id=eq.${encodeURIComponent(empresaId)}&estado=eq.Preñada&select=id,animal_id,fecha_probable_parto,fecha_parto`).catch(() => []),
-      restFetch(`/rest/v1/ganado?empresa_id=eq.${encodeURIComponent(empresaId)}&select=id,nombre`).catch(() => []),
+      restFetch(`/rest/v1/ganado?empresa_id=eq.${encodeURIComponent(empresaId)}&select=id,nombre,estado`).catch(() => []),
     ]);
-    const ganadoMap = new Map((Array.isArray(animales) ? animales : []).map(a => [a.id, a.nombre]));
+    const ganadoMap = new Map((Array.isArray(animales) ? animales : []).map(a => [a.id, a]));
 
     const hoy = new Date(`${today}T12:00:00`);
 
     for (const preg of (preneces || [])) {
+      const tsKey = `push_parto_ts_${preg.animal_id}`;
+      const animalRow = ganadoMap.get(preg.animal_id);
+      if (isAnimalOutOfInventory(animalRow)) {
+        localStorage.removeItem(tsKey);
+        continue;
+      }
       if (!preg.fecha_probable_parto || preg.fecha_parto) continue;
       const parto = new Date(`${preg.fecha_probable_parto}T12:00:00`);
       const dias = Math.round((parto - hoy) / 86400000);
       if (dias > 30) continue;
 
-      const tsKey = `push_parto_ts_${preg.animal_id}`;
       const intervalMs = dias <= 15 ? TWO_DAYS_MS : FIFTEEN_DAYS_MS;
       const isForced = Boolean(forceAnimalId && String(preg.animal_id) === forceAnimalId);
       if (isForced) {
@@ -442,10 +453,11 @@ export async function checkPushAlerts(opts = {}) {
       const lastSent = Number(localStorage.getItem(tsKey) || 0);
       if (!isForced && (now - lastSent < intervalMs)) continue;
 
-      let animalName = ganadoMap.get(preg.animal_id) || '';
+      let animalName = animalRow?.nombre || '';
       if (!animalName) {
         try {
           const localAnimal = await db.ganado.get(preg.animal_id);
+          if (localAnimal && isAnimalOutOfInventory(localAnimal)) continue;
           if (localAnimal?.nombre) animalName = localAnimal.nombre;
         } catch {}
       }
@@ -511,14 +523,14 @@ export async function checkPushAlerts(opts = {}) {
   if (wantVacunas || wantFumig) {
     try {
       const [animales, vacs, fums] = await Promise.all([
-        restFetch(`/rest/v1/ganado?empresa_id=eq.${encodeURIComponent(empresaId)}&select=id,nombre`).catch(() => []),
+        restFetch(`/rest/v1/ganado?empresa_id=eq.${encodeURIComponent(empresaId)}&select=id,nombre,estado`).catch(() => []),
         wantVacunas ? restFetch(`/rest/v1/animal_vacunas?empresa_id=eq.${encodeURIComponent(empresaId)}&estado=eq.Programada&fecha=lte.${today}&select=id,animal_id,nombre,fecha`).catch(() => []) : [],
         wantFumig ? restFetch(`/rest/v1/animal_fumigaciones?empresa_id=eq.${encodeURIComponent(empresaId)}&estado=eq.Programada&fecha=lte.${today}&select=id,animal_id,producto,fecha`).catch(() => []) : [],
       ]);
-      const gMap = new Map((Array.isArray(animales) ? animales : []).map(a => [a.id, a.nombre]));
+      const gMap = new Map((Array.isArray(animales) ? animales : []).map(a => [a.id, a]));
       if (wantVacunas && Array.isArray(vacs) && vacs.length > 0) {
-        for (const v of vacs.slice(0, 5)) {
-          const animNom = gMap.get(v.animal_id) || 'Ganado';
+        for (const v of vacs.filter(x => !isAnimalOutOfInventory(gMap.get(x.animal_id))).slice(0, 5)) {
+          const animNom = gMap.get(v.animal_id)?.nombre || 'Ganado';
           const isOver = v.fecha < today;
           await emitModuleAlert({
             empresaId,
@@ -531,8 +543,8 @@ export async function checkPushAlerts(opts = {}) {
         }
       }
       if (wantFumig && Array.isArray(fums) && fums.length > 0) {
-        for (const f of fums.slice(0, 5)) {
-          const animNom = gMap.get(f.animal_id) || 'Ganado';
+        for (const f of fums.filter(x => !isAnimalOutOfInventory(gMap.get(x.animal_id))).slice(0, 5)) {
+          const animNom = gMap.get(f.animal_id)?.nombre || 'Ganado';
           await emitModuleAlert({
             empresaId,
             type: 'ganado_fumigacion',

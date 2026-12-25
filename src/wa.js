@@ -236,13 +236,34 @@ function getLocalToday() {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
+function isAnimalOutOfInventory(animal) {
+  if (!animal) return true;
+  const st = String(animal.estado || '').trim().toLowerCase();
+  return st === 'vendido' || st === 'muerto' || st === 'fallecido' || st === 'baja';
+}
+
+async function fetchGanadoMap(empresaId) {
+  const query = empresaId
+    ? `/rest/v1/ganado?empresa_id=eq.${encodeURIComponent(empresaId)}&select=id,nombre,estado`
+    : `/rest/v1/ganado?select=id,nombre,estado`;
+  const rows = await restFetch(query).catch(() => null);
+  if (Array.isArray(rows)) {
+    return new Map(rows.map(a => [a.id, a]));
+  }
+  return null;
+}
+
 export async function checkPendingVaccines() {
   if (!isAlertEnabled('ganado', 'vacunas')) return;
   const today = getLocalToday();
   const sentKey = `${SENT_TODAY_KEY}_${today}`;
   const alreadySent = new Set(JSON.parse(localStorage.getItem(sentKey) || '[]'));
   try {
-    const vaccines = await restFetch(`/rest/v1/animal_vacunas?fecha=eq.${today}&select=*`);
+    const empresaId = getActiveEmpresaId();
+    const [vaccines, ganadoMap] = await Promise.all([
+      restFetch(`/rest/v1/animal_vacunas?fecha=eq.${today}&select=*`),
+      fetchGanadoMap(empresaId),
+    ]);
 
     const pending = vaccines.filter(v => v.estado === 'Programada');
     if (!pending.length) return;
@@ -253,11 +274,13 @@ export async function checkPendingVaccines() {
       if (notified.has(vac.id)) continue;
       if (alreadySent.has(vac.id)) continue;
 
-      let animalName = `Animal #${vac.animal_id?.substring(0, 6) || '?'}`;
-      try {
-        const animal = await db.ganado.get(vac.animal_id);
-        if (animal?.nombre) animalName = animal.nombre;
-      } catch {}
+      let animal = ganadoMap ? ganadoMap.get(vac.animal_id) : null;
+      if (!animal) {
+        try { animal = await db.ganado.get(vac.animal_id); } catch {}
+      }
+      if (isAnimalOutOfInventory(animal)) continue;
+
+      const animalName = animal?.nombre || `Animal #${vac.animal_id?.substring(0, 6) || '?'}`;
 
       const serverVac = await restFetch(`/rest/v1/animal_vacunas?id=eq.${vac.id}&select=estado`);
         if (!serverVac || serverVac.length === 0 || serverVac[0].estado !== 'Programada') {
@@ -287,7 +310,11 @@ export async function checkPendingFumigaciones() {
   const sentKey = `${SENT_FUMIG_TODAY_KEY}_${today}`;
   const alreadySent = new Set(JSON.parse(localStorage.getItem(sentKey) || '[]'));
   try {
-    const fumigaciones = await restFetch(`/rest/v1/animal_fumigaciones?fecha=eq.${today}&select=*`);
+    const empresaId = getActiveEmpresaId();
+    const [fumigaciones, ganadoMap] = await Promise.all([
+      restFetch(`/rest/v1/animal_fumigaciones?fecha=eq.${today}&select=*`),
+      fetchGanadoMap(empresaId),
+    ]);
     const pending = fumigaciones.filter(f => f.estado === 'Programada');
     if (!pending.length) return;
 
@@ -297,11 +324,13 @@ export async function checkPendingFumigaciones() {
       if (notified.has(fum.id)) continue;
       if (alreadySent.has(fum.id)) continue;
 
-      let animalName = `Animal #${fum.animal_id?.substring(0, 6) || '?'}`;
-      try {
-        const animal = await db.ganado.get(fum.animal_id);
-        if (animal?.nombre) animalName = animal.nombre;
-      } catch {}
+      let animal = ganadoMap ? ganadoMap.get(fum.animal_id) : null;
+      if (!animal) {
+        try { animal = await db.ganado.get(fum.animal_id); } catch {}
+      }
+      if (isAnimalOutOfInventory(animal)) continue;
+
+      const animalName = animal?.nombre || `Animal #${fum.animal_id?.substring(0, 6) || '?'}`;
 
       const serverFum = await restFetch(`/rest/v1/animal_fumigaciones?id=eq.${fum.id}&select=estado`);
       if (!serverFum || serverFum.length === 0 || serverFum[0].estado !== 'Programada') {
@@ -344,17 +373,23 @@ export async function checkOverdueVaccines() {
     pastDate.setDate(pastDate.getDate() - 1);
     const yesterday = `${pastDate.getFullYear()}-${String(pastDate.getMonth() + 1).padStart(2, '0')}-${String(pastDate.getDate()).padStart(2, '0')}`;
 
-    const vaccines = await restFetch(`/rest/v1/animal_vacunas?fecha=lte.${yesterday}&estado=eq.Programada&select=*`);
+    const empresaId = getActiveEmpresaId();
+    const [vaccines, ganadoMap] = await Promise.all([
+      restFetch(`/rest/v1/animal_vacunas?fecha=lte.${yesterday}&estado=eq.Programada&select=*`),
+      fetchGanadoMap(empresaId),
+    ]);
     if (!vaccines || vaccines.length === 0) return;
 
     for (const vac of vaccines) {
       if (alreadySent.has(vac.id)) continue;
 
-      let animalName = `Animal #${vac.animal_id?.substring(0, 6) || '?'}`;
-      try {
-        const animal = await db.ganado.get(vac.animal_id);
-        if (animal?.nombre) animalName = animal.nombre;
-      } catch {}
+      let animal = ganadoMap ? ganadoMap.get(vac.animal_id) : null;
+      if (!animal) {
+        try { animal = await db.ganado.get(vac.animal_id); } catch {}
+      }
+      if (isAnimalOutOfInventory(animal)) continue;
+
+      const animalName = animal?.nombre || `Animal #${vac.animal_id?.substring(0, 6) || '?'}`;
 
       await sendWhatsApp(
         `⚠️ Vacuna ATRASADA\nAnimal: ${animalName}\nVacuna: ${vac.nombre}\nDosis: ${vac.dosis || 'N/A'}\nFecha programada: ${vac.fecha}\nFinca: ${window._empresaNombre || ''}`
@@ -379,17 +414,23 @@ export async function checkUpcomingVaccines() {
     tomorrow.setDate(tomorrow.getDate() + 1);
     const tomorrowStr = `${tomorrow.getFullYear()}-${String(tomorrow.getMonth() + 1).padStart(2, '0')}-${String(tomorrow.getDate()).padStart(2, '0')}`;
 
-    const vaccines = await restFetch(`/rest/v1/animal_vacunas?fecha=eq.${tomorrowStr}&estado=eq.Programada&select=*`);
+    const empresaId = getActiveEmpresaId();
+    const [vaccines, ganadoMap] = await Promise.all([
+      restFetch(`/rest/v1/animal_vacunas?fecha=eq.${tomorrowStr}&estado=eq.Programada&select=*`),
+      fetchGanadoMap(empresaId),
+    ]);
     if (!vaccines || vaccines.length === 0) return;
 
     for (const vac of vaccines) {
       if (alreadySent.has(vac.id)) continue;
 
-      let animalName = `Animal #${vac.animal_id?.substring(0, 6) || '?'}`;
-      try {
-        const animal = await db.ganado.get(vac.animal_id);
-        if (animal?.nombre) animalName = animal.nombre;
-      } catch {}
+      let animal = ganadoMap ? ganadoMap.get(vac.animal_id) : null;
+      if (!animal) {
+        try { animal = await db.ganado.get(vac.animal_id); } catch {}
+      }
+      if (isAnimalOutOfInventory(animal)) continue;
+
+      const animalName = animal?.nombre || `Animal #${vac.animal_id?.substring(0, 6) || '?'}`;
 
       await sendWhatsApp(
         `📅 RECORDATORIO - Vacuna para MAÑANA\nAnimal: ${animalName}\nVacuna: ${vac.nombre}\nDosis: ${vac.dosis || 'N/A'}\nObservación: ${vac.observaciones || 'N/A'}\nFecha: ${tomorrowStr}\nFinca: ${window._empresaNombre || ''}`
@@ -555,15 +596,20 @@ export async function checkPartosProximos(opts = {}) {
   try {
     const [preñeces, animales] = await Promise.all([
       restFetch(`/rest/v1/animal_preñez?empresa_id=eq.${encodeURIComponent(empresaId)}&estado=eq.Preñada&select=id,animal_id,fecha_monta,fecha_probable_parto,fecha_parto`).catch(() => []),
-      restFetch(`/rest/v1/ganado?empresa_id=eq.${encodeURIComponent(empresaId)}&select=id,nombre`).catch(() => []),
+      restFetch(`/rest/v1/ganado?empresa_id=eq.${encodeURIComponent(empresaId)}&select=id,nombre,estado`).catch(() => []),
     ]);
     if (!Array.isArray(preñeces) || preñeces.length === 0) return;
 
-    const ganadoMap = new Map((Array.isArray(animales) ? animales : []).map(a => [a.id, a.nombre]));
+    const ganadoMap = new Map((Array.isArray(animales) ? animales : []).map(a => [a.id, a]));
     const hoy = new Date(`${today}T12:00:00`);
 
     for (const preg of preñeces) {
       const tsKey = `wa_parto_ts_${preg.animal_id}`;
+      const animalRow = ganadoMap.get(preg.animal_id);
+      if (isAnimalOutOfInventory(animalRow)) {
+        localStorage.removeItem(tsKey);
+        continue;
+      }
       if (!preg.fecha_probable_parto || preg.fecha_parto) {
         localStorage.removeItem(tsKey);
         continue;
@@ -581,10 +627,14 @@ export async function checkPartosProximos(opts = {}) {
       const lastSent = Number(localStorage.getItem(tsKey) || 0);
       if (lastSent && (now - lastSent) < minInterval) continue;
 
-      let animalName = ganadoMap.get(preg.animal_id) || '';
+      let animalName = animalRow?.nombre || '';
       if (!animalName) {
         try {
           const animal = await db.ganado.get(preg.animal_id);
+          if (animal && isAnimalOutOfInventory(animal)) {
+            localStorage.removeItem(tsKey);
+            continue;
+          }
           if (animal?.nombre) animalName = animal.nombre;
         } catch {}
       }
