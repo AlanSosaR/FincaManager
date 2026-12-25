@@ -62,11 +62,7 @@ export async function renderEquipo() {
       </div>
       
 
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:20px;">
-        <h3 class="m3-title-medium m3-font-bold" style="color:#2d3e2c;">Miembros</h3>
-      </div>
-
-      <div id="members-list">
+      <div id="members-list" style="margin-top:12px;">
         ${visibleMembers.map(m => renderMemberRow(m, currentUserId)).join('')}
       </div>
 
@@ -465,65 +461,144 @@ async function handleRemoveMember(btn) {
   }
 }
 
-let _inviteInlineVisible = false;
-
 function toggleInviteInline() {
-  const container = document.getElementById('invite-inline-container');
-  if (!container) return;
-  if (_inviteInlineVisible) {
-    container.innerHTML = '';
-    _inviteInlineVisible = false;
-    return;
-  }
-  _inviteInlineVisible = true;
-  renderInviteForm(container);
+  openInviteBottomSheet();
 }
 
-function renderInviteForm(container) {
+function openInviteBottomSheet() {
   const empresaId = window._currentEmpresaId;
-  container.innerHTML = `
-    <div style="padding:20px;background:#f9fbf9;border-radius:12px;border:1px solid #e0e8e0;">
-      <h4 style="font-size:14px;font-weight:700;color:#2d3e2c;margin:0 0 16px;">Nuevo miembro</h4>
+  let scrim = document.getElementById('m3-action-sheet-scrim');
+  let sheet = document.getElementById('m3-action-sheet');
+
+  if (!scrim) {
+    scrim = document.createElement('div');
+    scrim.id = 'm3-action-sheet-scrim';
+    scrim.className = 'm3-action-sheet-scrim';
+    scrim.onclick = () => window.closeActionBottomSheet?.();
+    document.body.appendChild(scrim);
+  }
+
+  if (!sheet) {
+    sheet = document.createElement('div');
+    sheet.id = 'm3-action-sheet';
+    sheet.className = 'm3-action-sheet';
+    sheet.setAttribute('role', 'dialog');
+    sheet.setAttribute('aria-modal', 'true');
+    document.body.appendChild(sheet);
+  }
+
+  sheet.innerHTML = `
+    <button type="button" class="m3-action-sheet-close-btn" id="invite-sheet-close" aria-label="Cerrar">
+      <span class="material-icons">close</span>
+    </button>
+    <div class="m3-action-sheet-handle-box">
+      <div class="m3-action-sheet-handle"></div>
+    </div>
+    <div class="m3-action-sheet-header" style="padding-bottom:10px;">
+      <div style="display:flex;align-items:center;gap:12px;">
+        <div style="width:42px;height:42px;border-radius:50%;background:rgba(45,62,44,0.1);display:flex;align-items:center;justify-content:center;flex-shrink:0;">
+          <span class="material-icons" style="font-size:22px;color:#2d3e2c;">person_add</span>
+        </div>
+        <div>
+          <div class="m3-action-sheet-title" style="color:#1e3e2b;">Invitar miembro</div>
+          <div style="font-size:12.5px;color:#556b53;font-weight:500;">Envía una invitación por correo a tu organización</div>
+        </div>
+      </div>
+    </div>
+    <div style="padding:8px 20px 24px;">
       <form id="invite-form">
         <div class="m3-field" style="margin-bottom:16px;">
-          <input type="email" id="invite-email" placeholder=" " required>
-          <label>Correo electrónico</label>
+          <input type="email" id="invite-email" placeholder=" " required autocomplete="email">
+          <label for="invite-email">Correo electrónico</label>
         </div>
-        <div style="margin-bottom:16px;">
-          <label style="display:block;font-size:13px;font-weight:600;color:#666;margin-bottom:6px;">Tipo de acceso</label>
-          <select id="invite-rol" style="width:100%;padding:12px;border:1px solid #ccc;border-radius:12px;font-family:'Work Sans',sans-serif;font-size:14px;background:white;">
-            <option value="admin">Administrador</option>
+        <div class="m3-field" style="margin-bottom:20px;">
+          <select id="invite-rol">
             <option value="visitante" selected>Visitante</option>
+            <option value="admin">Administrador</option>
           </select>
+          <label for="invite-rol">Tipo de acceso</label>
         </div>
         <div style="display:flex;gap:12px;">
-          <button type="button" id="invite-cancel-inline" style="flex:1;padding:12px;border-radius:12px;background:transparent;border:1px solid #ccc;color:#666;font-weight:600;cursor:pointer;">Cancelar</button>
-          <button type="submit" id="invite-submit" style="flex:1;padding:12px;border-radius:12px;background:#2d3e2c;color:white;border:none;font-weight:700;cursor:pointer;">Invitar</button>
+          <button type="button" id="invite-cancel-inline" style="flex:1;padding:13px;border-radius:40px;background:transparent;border:1px solid #c5cec4;color:#4a5a49;font-weight:600;font-size:14px;cursor:pointer;">Cancelar</button>
+          <button type="submit" id="invite-submit" style="flex:1;padding:13px;border-radius:40px;background:#2d3e2c;color:white;border:none;font-weight:700;font-size:14px;cursor:pointer;">Invitar</button>
         </div>
       </form>
-      <div id="invite-result" style="display:none;margin-top:16px;padding:16px;background:#eaf5ea;border-radius:12px;border:1px solid #c8e6c9;">
-        <div style="display:flex;align-items:center;gap:8px;margin-bottom:12px;">
+      <div id="invite-result" style="display:none;padding:16px;background:#eaf5ea;border-radius:16px;border:1px solid #c8e6c9;">
+        <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;">
           <span class="material-icons" style="color:#2d3e2c;font-size:20px;">check_circle</span>
-          <span style="font-weight:700;font-size:14px;color:#2d3e2c;">Invitación creada</span>
+          <span id="invite-result-title" style="font-weight:700;font-size:14px;color:#2d3e2c;">Invitación enviada por correo</span>
         </div>
-        <p style="font-size:12px;color:#555;margin-bottom:12px;line-height:1.4;">Comparte este enlace con la persona que quieres invitar.</p>
+        <p id="invite-result-desc" style="font-size:12.5px;color:#445443;margin:0 0 12px;line-height:1.45;">Se envió el correo de invitación con el botón para aceptar y acceder a la organización.</p>
         <div style="display:flex;gap:8px;margin-bottom:12px;">
-          <input type="text" id="invite-link" readonly style="flex:1;padding:10px 12px;border:1px solid #ccc;border-radius:12px;font-size:11px;background:white;color:#333;" value="">
-          <button onclick="navigator.clipboard.writeText(document.getElementById('invite-link').value)" style="padding:10px 16px;border-radius:12px;background:#2d3e2c;color:white;border:none;font-weight:600;font-size:12px;cursor:pointer;white-space:nowrap;">Copiar</button>
+          <input type="text" id="invite-link" readonly style="flex:1;padding:10px 12px;border:1px solid #c5cec4;border-radius:12px;font-size:11px;background:white;color:#333;" value="">
+          <button type="button" id="invite-copy-btn" style="padding:10px 16px;border-radius:12px;background:#2d3e2c;color:white;border:none;font-weight:600;font-size:12px;cursor:pointer;white-space:nowrap;">Copiar</button>
         </div>
-        <a id="invite-email-btn" href="#" target="_blank" style="display:flex;align-items:center;justify-content:center;gap:6px;width:100%;padding:10px;border-radius:12px;background:white;border:1px solid #2d3e2c;color:#2d3e2c;font-weight:600;font-size:12px;cursor:pointer;text-decoration:none;box-sizing:border-box;">
-          <span class="material-icons" style="font-size:16px;">mail</span> Enviar por correo
-        </a>
+        <div style="display:flex;gap:10px;">
+          <button type="button" id="invite-email-btn" style="flex:1;display:flex;align-items:center;justify-content:center;gap:6px;padding:11px;border-radius:40px;background:white;border:1px solid #2d3e2c;color:#2d3e2c;font-weight:600;font-size:12.5px;cursor:pointer;box-sizing:border-box;">
+            <span class="material-icons" style="font-size:16px;">mail</span> Reenviar
+          </button>
+          <button type="button" id="invite-done-btn" style="flex:1;padding:11px;border-radius:40px;background:#2d3e2c;color:white;border:none;font-weight:700;font-size:12.5px;cursor:pointer;">Listo</button>
+        </div>
       </div>
     </div>
   `;
 
-  document.getElementById('invite-cancel-inline').onclick = () => {
-    container.innerHTML = '';
-    _inviteInlineVisible = false;
-  };
+  const closeSheet = () => window.closeActionBottomSheet?.();
+  document.getElementById('invite-sheet-close')?.addEventListener('click', closeSheet);
+  document.getElementById('invite-cancel-inline')?.addEventListener('click', closeSheet);
+  document.getElementById('invite-done-btn')?.addEventListener('click', closeSheet);
 
-  document.getElementById('invite-form').addEventListener('submit', async (e) => {
+  let lastInvitePayload = null;
+
+  async function dispatchSupabaseInviteEmail(payload) {
+    const res = await fetch(`${SUPABASE_URL}/functions/v1/send-invite`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'apikey': SUPABASE_KEY,
+        'Authorization': `Bearer ${getAccessToken()}`,
+      },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data?.error || res.statusText || 'No se pudo enviar el correo');
+    }
+    return data;
+  }
+
+  document.getElementById('invite-copy-btn')?.addEventListener('click', async () => {
+    const val = document.getElementById('invite-link')?.value || '';
+    if (!val) return;
+    await navigator.clipboard.writeText(val).catch(() => {});
+    window.Snackbar?.show('Enlace copiado');
+  });
+
+  document.getElementById('invite-email-btn')?.addEventListener('click', async () => {
+    if (!lastInvitePayload) return;
+    const btn = document.getElementById('invite-email-btn');
+    if (btn) {
+      btn.disabled = true;
+      btn.innerHTML = '<span class="material-icons" style="font-size:16px;">sync</span> Enviando...';
+    }
+    try {
+      const data = await dispatchSupabaseInviteEmail(lastInvitePayload);
+      if (data?.emailSent === false) {
+        window.Snackbar?.show('La invitación existe, pero no se pudo reenviar el correo. Comparte el enlace.', { type: 'error' });
+      } else {
+        window.Snackbar?.show(`Correo de invitación enviado a ${lastInvitePayload.email}`);
+      }
+    } catch (err) {
+      window.Snackbar?.show('Error al enviar correo: ' + err.message, { type: 'error' });
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.innerHTML = '<span class="material-icons" style="font-size:16px;">mail</span> Reenviar';
+      }
+    }
+  });
+
+  document.getElementById('invite-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const email = document.getElementById('invite-email').value.trim();
     const rol = document.getElementById('invite-rol').value;
@@ -535,32 +610,54 @@ function renderInviteForm(container) {
       const inviter = await getUser();
       const inviterName = inviter?.user_metadata?.nombre || inviter?.email || 'Alguien';
       const inviteLink = `${window.location.origin}${window.location.pathname}#aceptar_invitacion?token=${token}`;
+      lastInvitePayload = {
+        email,
+        empresa_id: empresaId,
+        token,
+        invitado_por_nombre: inviterName,
+        rol,
+        site_url: window.location.origin,
+      };
+
+      let emailSent = false;
+      let sendErrMsg = '';
+      try {
+        const resData = await dispatchSupabaseInviteEmail(lastInvitePayload);
+        emailSent = resData?.emailSent !== false;
+        if (!emailSent && resData?.warning) sendErrMsg = resData.warning;
+      } catch (err) {
+        sendErrMsg = err.message || 'Error al enviar correo';
+        console.error('Send invite error:', err);
+      }
+
       document.getElementById('invite-form').style.display = 'none';
       document.getElementById('invite-result').style.display = 'block';
       document.getElementById('invite-link').value = inviteLink;
-      document.getElementById('invite-email-btn').href = `mailto:${email}?subject=Invitación a unirse a la empresa&body=Has sido invitado a colaborar. Abre este enlace para unirte:%0A${encodeURIComponent(inviteLink)}`;
-      fetch(`${SUPABASE_URL}/functions/v1/send-invite`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'apikey': SUPABASE_KEY,
-          'Authorization': `Bearer ${getAccessToken()}`,
-        },
-        body: JSON.stringify({ email, empresa_id: empresaId, token, invitado_por_nombre: inviterName }),
-      }).then(async (res) => {
-        if (!res.ok) {
-          const err = await res.text().catch(() => res.statusText);
-          console.error('Send invite failed:', res.status, err);
-        } else {
-          window.Snackbar.show('Invitación enviada por correo');
-        }
-      }).catch((err) => {
-        console.error('Send invite error:', err);
-      });
+
+      const titleEl = document.getElementById('invite-result-title');
+      const descEl = document.getElementById('invite-result-desc');
+      if (emailSent) {
+        if (titleEl) titleEl.textContent = 'Invitación enviada por correo';
+        if (descEl) descEl.textContent = `Se envió un correo de bienvenida a ${email} con el botón para aceptar y acceder a la organización.`;
+        window.Snackbar?.show(`Invitación enviada a ${email}`);
+      } else {
+        if (titleEl) titleEl.textContent = 'Invitación creada';
+        if (descEl) descEl.textContent = `No se pudo enviar el correo automáticamente${sendErrMsg ? ` (${sendErrMsg})` : ''}. Puedes reintentar o copiar el enlace.`;
+        window.Snackbar?.show('Invitación creada, pero falló el envío de correo', { type: 'error' });
+      }
     } catch (err) {
-      window.Snackbar.show('Error: ' + err.message, { type: 'error' });
+      window.Snackbar?.show('Error: ' + err.message, { type: 'error' });
     }
     submitBtn.disabled = false;
     submitBtn.textContent = 'Invitar';
+  });
+
+  scrim.style.display = 'block';
+  sheet.style.display = 'block';
+  sheet.style.transform = '';
+
+  requestAnimationFrame(() => {
+    scrim.classList.add('open');
+    sheet.classList.add('open');
   });
 }

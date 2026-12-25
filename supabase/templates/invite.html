@@ -1,17 +1,68 @@
-<img src="https://finca-manager.vercel.app/pwa-512x512.svg" alt="Finca Manager" width="80" height="80" style="display:block;margin:0 auto 16px;">
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+</head>
+<body style="margin:0;padding:0;background-color:#f4f6f3;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#1f2a1e;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#f4f6f3;padding:32px 16px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:520px;background-color:#ffffff;border-radius:20px;overflow:hidden;border:1px solid #e2e8e0;box-shadow:0 4px 16px rgba(45,62,44,0.08);">
+          <tr>
+            <td style="background-color:#2d3e2c;padding:28px 24px;text-align:center;">
+              <img src="https://finca-manager.vercel.app/pwa-192x192.png" alt="Finca Manager" width="64" height="64" style="display:block;margin:0 auto 12px;border-radius:14px;">
+              <div style="font-size:12px;font-weight:700;letter-spacing:1.2px;text-transform:uppercase;color:#b9d4b6;margin-bottom:4px;">Finca Manager</div>
+              <h1 style="margin:0;color:#ffffff;font-size:22px;font-weight:700;letter-spacing:-0.2px;">¡Bienvenido a {{ if .Data.empresa_nombre }}{{ .Data.empresa_nombre }}{{ else }}Finca Manager{{ end }}!</h1>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:30px 28px;text-align:center;">
+              <p style="margin:0 0 18px;font-size:15px;line-height:1.55;color:#1f2a1e;">
+                <strong>{{ if .Data.invitado_por_nombre }}{{ .Data.invitado_por_nombre }}{{ else }}El equipo{{ end }}</strong> te ha invitado a formar parte de una organización en <strong>Finca Manager</strong>.
+              </p>
 
-<p style="font-size:16px;text-align:center;">
-  <strong>{{ .Data.invitado_por_nombre }}</strong> te ha invitado a unirte a
-  <strong>{{ .Data.empresa_nombre }}</strong> en Finca Manager.
-</p>
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:0 0 22px;background-color:#f2f6f1;border:1px solid #d5e2d3;border-radius:14px;">
+                <tr>
+                  <td style="padding:16px 20px;text-align:center;">
+                    <div style="font-size:11px;font-weight:700;letter-spacing:0.9px;text-transform:uppercase;color:#556b53;margin-bottom:4px;">Organización / Empresa</div>
+                    <div style="font-size:20px;font-weight:800;color:#2d3e2c;">{{ if .Data.empresa_nombre }}{{ .Data.empresa_nombre }}{{ else }}Tu Organización{{ end }}</div>
+                    {{ if .Data.rol }}
+                    <div style="margin-top:6px;font-size:12px;color:#4a5e48;">Rol asignado: <strong style="text-transform:capitalize;">{{ .Data.rol }}</strong></div>
+                    {{ end }}
+                  </td>
+                </tr>
+              </table>
 
-<p style="font-size:14px;text-align:center;color:#555;margin-top:16px;">
-  Al aceptar la invitación serás redirigido para crear tu usuario.
-  Con él podrás acceder al sistema y colaborar con la empresa.
-</p>
+              <p style="margin:0 0 24px;font-size:14px;line-height:1.6;color:#556354;">
+                Presiona el botón para aceptar la invitación, activar tu acceso y entrar directamente a la organización <strong>{{ if .Data.empresa_nombre }}{{ .Data.empresa_nombre }}{{ else }}en Finca Manager{{ end }}</strong>.
+              </p>
 
-<p style="text-align:center;margin-top:24px;">
-  <a href="{{ .ConfirmationURL }}" style="display:inline-block;padding:14px 32px;background:#2d3e2c;color:white;border-radius:40px;text-decoration:none;font-weight:700;font-size:15px;">
-    Aceptar invitación
-  </a>
-</p>
+              <table role="presentation" cellspacing="0" cellpadding="0" style="margin:0 auto 24px;">
+                <tr>
+                  <td align="center" style="border-radius:40px;background-color:#2d3e2c;">
+                    <a href="{{ .ConfirmationURL }}" style="display:inline-block;padding:14px 36px;color:#ffffff;text-decoration:none;font-weight:700;font-size:15px;border-radius:40px;">
+                      Aceptar invitación
+                    </a>
+                  </td>
+                </tr>
+              </table>
+
+              <p style="margin:0;font-size:12px;line-height:1.5;color:#7a8679;">
+                Si no esperabas esta invitación de Finca Manager, puedes ignorar este correo de forma segura.
+              </p>
+            </td>
+          </tr>
+          <tr>
+            <td style="background-color:#f8faf7;padding:16px 24px;text-align:center;border-top:1px solid #eaefe8;">
+              <p style="margin:0;font-size:12px;color:#7a8679;">
+                <strong>Finca Manager</strong> · Gestión Agrícola y Ganadera
+              </p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>

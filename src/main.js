@@ -6,6 +6,7 @@ import './detalle_motor.css';
 import './asistente.css';
 import './snackbar.js';
 import './action_sheet.js';
+import { getScreenSkeletonHtml, getFormSkeletonHtml } from './components/m3_skeleton.js';
 import { initGlobalM3DatePickers } from './utils/m3_date_picker.js';
 import { initGlobalM3Selects } from './utils/m3_select_picker.js';
 
@@ -992,7 +993,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 </div>
             </div>
             <div class="m3-mobile-form-sheet-body" id="mobile-form-sheet-body">
-                <div style="padding: 32px; text-align: center; color: #666;">Cargando...</div>
+                ${getFormSkeletonHtml()}
             </div>
             <div class="m3-mobile-form-sheet-footer" id="mobile-form-sheet-footer" style="display: none;"></div>
         `;
@@ -1056,7 +1057,13 @@ document.addEventListener('DOMContentLoaded', () => {
             try { window.__screenCleanup(); } catch(e) { console.warn('Cleanup error:', e); }
             window.__screenCleanup = null;
         }
+        const wasSkeleton = Boolean(container.querySelector('.m3-skel-root'));
         container.innerHTML = html;
+        if (wasSkeleton) {
+            container.classList.remove('m3-screen-enter');
+            void container.offsetWidth;
+            container.classList.add('m3-screen-enter');
+        }
         document.querySelectorAll('.nav-link').forEach(l => l.classList.remove('active'));
         
         const screenCfg = screens[screenId];
@@ -1159,15 +1166,7 @@ document.addEventListener('DOMContentLoaded', () => {
                             }
                         }
                         if (onclickCode.includes('toggleInviteInline')) {
-                            openMobileFormSheet('Invitar miembro', (bodyEl, sheetEl) => {
-                                const inviteEl = document.getElementById('invite-inline-container');
-                                if (inviteEl) {
-                                    sheetEl.dataset.restoreInvite = '1';
-                                    inviteEl.innerHTML = '';
-                                    bodyEl.appendChild(inviteEl);
-                                    window.toggleInviteInline?.();
-                                }
-                            });
+                            window.toggleInviteInline?.();
                             return;
                         }
                         primaryAction.click();
@@ -1373,6 +1372,10 @@ document.addEventListener('DOMContentLoaded', () => {
                 const highlightId = screenCfg?.highlight || (typeof screenCfg?.backTo === 'string' ? screenCfg.backTo : screenId);
                 const activeLink = document.querySelector(`.nav-link[data-screen="${highlightId}"]`);
                 if (activeLink) activeLink.classList.add('active');
+
+                // Show Material 3 Skeleton Loader while screen renders
+                container.classList.remove('m3-screen-enter');
+                container.innerHTML = getScreenSkeletonHtml(screenId);
 
                 const html = await screen.render(...args);
                 if (useCache) viewCache.set(key, html);
