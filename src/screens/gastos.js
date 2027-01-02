@@ -353,12 +353,14 @@ async function computePendingForCuentas(allGastos, refs) {
   const appsList = Array.isArray(appsRes?.data) ? appsRes.data : [];
 
   // 1. Pendientes de Cosecha agrupados por (lote_id, semana)
+  const todayIsoLimit = getTodayLocalStr();
+  const activePersonalIds = refs.personalMeta instanceof Map ? refs.personalMeta : new Map();
   const cosechaGroups = new Map(); // `${loteId}__${wsIso}` -> Map(workerKey -> pay)
   appsList.forEach(app => {
     const obs = String(app.observaciones || '');
     if (!obs.startsWith('[COSECHA_JSON]')) return;
     const f = String(app.fecha || '').slice(0, 10);
-    if (!f || !app.lote_id) return;
+    if (!f || !app.lote_id || f > todayIsoLimit) return;
     try {
       const parsed = JSON.parse(obs.slice('[COSECHA_JSON]'.length));
       const price = Number(parsed.precio_lata) || 40;
@@ -384,6 +386,8 @@ async function computePendingForCuentas(allGastos, refs) {
     grp.workers.forEach((pay, wk) => {
       const refTag = `[ref:cosecha_${grp.loteId}_${wk}_${grp.wsIso}]`;
       if (!paidCosechaMap.has(refTag)) {
+        // Ignorar colaboradores eliminados de Personal que no tienen pagos en Cuentas
+        if (activePersonalIds.size > 0 && !activePersonalIds.has(wk)) return;
         pendingAmount += pay;
       } else {
         const paid = Math.round(paidCosechaMap.get(refTag) || 0);
@@ -1281,12 +1285,33 @@ function renderCuentasUI() {
                       const disp = formatMovDisplay(g, _refs);
                       const rowShortDate = formatShortDate(g.fecha);
                       const daySubLow = String(day.subLabel || '').toLowerCase();
-                      const cleanedSub = disp.subtitle
+                      const formatLineWithLatasPill = (rawText, isExtra = false) => {
+                        if (!rawText) return '';
+                        const parts = String(rawText).split(' · ').filter(Boolean);
+                        const idx = parts.findIndex(p => /\blatas?\b/i.test(p));
+                        if (idx < 0) {
+                          return isExtra
+                            ? `<div style="font-size:12px; font-weight:700; color:#2d3e2c; margin-top:2px;">${escapeHtml(rawText)}</div>`
+                            : `<div class="cuentas-mov-sub">${escapeHtml(rawText)}</div>`;
+                        }
+                        const rawLatas = parts[idx].replace(/\s+de\s+caf[eé]\b/i, '').trim();
+                        const restParts = parts.filter((_, i) => i !== idx);
+                        return `
+                          <div class="cuentas-mov-sub" style="display:flex; align-items:center; flex-wrap:wrap; gap:6px; margin-top:3px;">
+                            <span style="display:inline-flex; align-items:center; padding:2px 9px; border-radius:999px; background:#e3f1e1; color:#1b6e1b; font-size:12.5px; font-weight:800; line-height:1.2;">${escapeHtml(rawLatas)}</span>
+                            ${restParts.length ? `<span style="color:#5a6b58; font-weight:600;">${escapeHtml(restParts.join(' · '))}</span>` : ''}
+                          </div>
+                        `;
+                      };
+                      const subParts = disp.subtitle
                         ? disp.subtitle
                             .split(' · ')
                             .filter(p => p && p !== rowShortDate && (!isCafetalCat || p.toLowerCase() !== daySubLow) && (!day.isWeekly || !/^semana\b/i.test(p)))
-                            .join(' · ')
-                        : '';
+                        : [];
+                      const renderedSubHtml = formatLineWithLatasPill(subParts.join(' · '), false);
+                      const renderedExtraHtml = formatLineWithLatasPill(disp.extraLine, true);
+                      const amtPillBg = isIngreso ? '#e7f3e5' : '#fff4ec';
+                      const amtPillBorder = isIngreso ? '#cde4c9' : '#f0d3bd';
                       const isRowCafetal = CAFETAL_CATS.has(String(g.categoria || '').trim().toLowerCase()) || String(g.descripcion || '').includes('[ref:cosecha_');
                       const rowBadgeHtml = (isLoteSectorMode && isRowCafetal && !day.isWeekly)
                         ? cafetalSubPillHtml(getCafetalSubLabel(g), true)
@@ -1310,15 +1335,15 @@ function renderCuentasUI() {
                                 ${rowBadgeHtml}
                                 ${disp.isPorAprobar ? `<span class="cuentas-aprobar-pill">Por Aprobar</span>` : ''}
                               </div>
-                              ${cleanedSub ? `<div class="cuentas-mov-sub">${escapeHtml(cleanedSub)}</div>` : ''}
-                              ${disp.extraLine ? `<div style="font-size:12px; font-weight:700; color:#2d3e2c; margin-top:2px;">${escapeHtml(disp.extraLine)}</div>` : ''}
+                              ${renderedSubHtml}
+                              ${renderedExtraHtml}
                               ${disp.isPorAprobar ? `
                                 <button type="button" class="cuentas-aprobar-btn" onclick="event.stopPropagation(); window.aprobarGastoPersonal('${escapeHtml(g.id)}')">
                                   <span class="material-symbols-outlined" style="font-size:14px;">check_circle</span> Aprobar
                                 </button>
                               ` : ''}
                             </div>
-                            <div class="cuentas-mov-amt" style="color:${accentColor};">${sign} ${formatShortL(g.monto)}</div>
+                            <div class="cuentas-mov-amt" style="display:inline-flex; align-items:baseline; padding:5px 10px; border-radius:12px; background:${amtPillBg}; border:1px solid ${amtPillBorder}; color:${accentColor}; font-size:14px; font-weight:800; line-height:1; white-space:nowrap;">${sign} ${formatShortL(g.monto)}</div>
                           </div>
                         </div>
                       `;
