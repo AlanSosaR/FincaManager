@@ -108,7 +108,8 @@ export function initNuevoPersonal(personalId, returnScreen, returnId) {
             method: 'POST',
             body: JSON.stringify(record),
           });
-          await db.personal.put(serverRecord);
+          const created = Array.isArray(serverRecord) ? serverRecord[0] : serverRecord;
+          await db.personal.put(created || record);
         } catch {
           await db.personal.put(record);
           await db._sync_queue.add({
@@ -124,12 +125,19 @@ export function initNuevoPersonal(personalId, returnScreen, returnId) {
       }
 
       const isFromLote = returnScreen === 'detalle_lote';
+      if (typeof window.closeMobileFormSheet === 'function') {
+        window.closeMobileFormSheet();
+      }
       if (isFromLote) {
         window.clearScreenCache?.('detalle_lote');
         window.navigateTo('detalle_lote', returnId);
       } else {
         window.clearScreenCache?.('personal');
-        window.navigateTo('personal');
+        if (typeof window._refreshListaPersonalView === 'function' && document.querySelector('.lp-list')) {
+          await window._refreshListaPersonalView();
+        } else {
+          window.navigateTo('personal');
+        }
       }
     } catch (err) {
       console.error(err);

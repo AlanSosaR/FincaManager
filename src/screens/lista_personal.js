@@ -1,4 +1,5 @@
 import { restFetch, restInsert } from '../auth.js';
+import db from '../db.js';
 import { renderM3SearchBar, initM3FullScreenSearch } from '../components/m3_search.js';
 import { isWorkDayRemoved, unmarkWorkDayRemoved, dpFirstName, formatLatasShort, removeWorkerDayCompletely } from '../utils/personal_work_flags.js';
 
@@ -142,21 +143,29 @@ function personalRowsHtml(list) {
   const nowMenu = new Date();
   const hoyCortoMenu = `${nowMenu.getDate()} ${LP_MONTHS_SHORT[nowMenu.getMonth()]}`;
   return list.map(p => {
-    const info = _lpSummaryMap.get(String(p.id)) || { days: 0, pending: 0, paid: 0, diario: Number(p.pago_diario) || 0, todayEstado: null };
-    let subtitleHtml = '';
-    if (info.pending > 0) {
-      subtitleHtml = `${info.days} ${info.days === 1 ? 'día' : 'días'} · <span style="color:#b34200; font-weight:700;">L${info.pending.toLocaleString('es-HN')}</span> por pagar`;
-    } else if (info.days > 0 && info.diario <= 0) {
-      subtitleHtml = `${info.days} ${info.days === 1 ? 'día' : 'días'} · <span style="color:#5a6b58; font-weight:600;">Sin pago diario configurado</span>`;
-    } else if (info.days > 0) {
-      subtitleHtml = info.paid > 0
-        ? `${info.days} ${info.days === 1 ? 'día' : 'días'} · Al día (L${info.paid.toLocaleString('es-HN')} pagado)`
-        : 'Al día · sin pagos pendientes';
-    } else {
-      subtitleHtml = [
-        p.rol || '',
-        p.pago_diario ? `L${Number(p.pago_diario).toLocaleString('es-HN')}/día` : ''
-      ].filter(Boolean).join(' · ') || 'Sin actividad esta semana';
+    const info = _lpSummaryMap.get(String(p.id)) || {
+      days: 0, pending: 0, paid: 0, diario: Number(p.pago_diario) || 0,
+      todayEstado: null, totalEarned: 0, totalPaid: 0, cosechaLatas: 0, cosechaPending: 0
+    };
+    const roleParts = [
+      p.rol || '',
+      p.pago_diario ? `L${Number(p.pago_diario).toLocaleString('es-HN')}/día` : ''
+    ].filter(Boolean);
+    const activityParts = [];
+    if (info.days > 0) activityParts.push(`${info.days} ${info.days === 1 ? 'día' : 'días'}`);
+    if (info.cosechaLatas > 0) activityParts.push(`${lpFormatLatas(info.cosechaLatas)} ${info.cosechaLatas === 1 ? 'lata' : 'latas'}`);
+
+    let subtitleHtml = activityParts.length > 0
+      ? activityParts.join(' · ')
+      : (roleParts.join(' · ') || 'Sin actividad esta semana');
+
+    let earnedLineHtml = '';
+    if (info.pending > 0 && info.totalPaid > 0) {
+      earnedLineHtml = `<p style="font-size: 12px; margin-top: 3px; line-height: 1.3; font-weight: 700;"><span style="color:#1b6e1b;">Ganado: L ${info.totalEarned.toLocaleString('es-HN')}</span> · <span style="color:#b34200;">L ${info.pending.toLocaleString('es-HN')} por pagar</span></p>`;
+    } else if (info.pending > 0) {
+      earnedLineHtml = `<p style="font-size: 12px; margin-top: 3px; line-height: 1.3; font-weight: 700; color:#b34200;">Por pagar: L ${info.pending.toLocaleString('es-HN')}</p>`;
+    } else if (info.totalEarned > 0) {
+      earnedLineHtml = `<p style="font-size: 12px; margin-top: 3px; line-height: 1.3; font-weight: 700; color:#1b6e1b;">Ganado: L ${info.totalEarned.toLocaleString('es-HN')}</p>`;
     }
 
     return `
@@ -166,6 +175,7 @@ function personalRowsHtml(list) {
           <div style="min-width: 0; flex: 1;">
             <p class="m3-label-large m3-font-bold m3-text-on-surface" style="line-height: 1.25;">${p.nombre}</p>
             <p style="font-size: 12.5px; color: #5a6b58; margin-top: 3px; line-height: 1.3;">${subtitleHtml}</p>
+            ${earnedLineHtml}
           </div>
         </div>
         <div class="lp-card-right">
@@ -339,7 +349,41 @@ export async function renderListaPersonal() {
           return Boolean(dIso && dIso >= _lpWeekStartStr && dIso <= _lpWeekEndStr);
         })
         .reduce((s, g) => s + (Number(g.monto) || 0), 0);
-      const pending = Math.max(0, weekGross - paid);
+      const pendingJornal = Math.max(0, weekGross - paid);
+
+      // Total pagado histórico al colaborador (Jornales + Cosecha) y cosecha pagada esta semana
+      let totalPaidForPerson = 0;
+      let cosechaPaidWeek = 0;
+      gastosList.forEach((g) => {
+        const desc = String(g?.descripcion || '');
+        if (desc.includes('[Por Aprobar]')) return;
+        if (String(g?.tipo || '').toLowerCase() === 'ingreso') return;
+        const monto = Number(g?.monto) || 0;
+        if (monto <= 0) return;
+        const catLow = String(g?.categoria || '').toLowerCase();
+        const descNorm = lpNormText(desc);
+
+        if (catLow === 'personal') {
+          const matchesId = desc.includes(`[ref:${pId}_`);
+          const matchesName = !desc.includes('[ref:') && Boolean(pNomNorm && descNorm.includes(pNomNorm));
+          if (matchesId || matchesName) totalPaidForPerson += monto;
+        } else if (catLow === 'cosecha') {
+          const refMatches = desc.match(/\[ref:cosecha_[^\]]+\]/g) || [];
+          const matchesId = refMatches.some(tag => tag.includes(`_${pId}_`));
+          const matchesName = Boolean(pNomNorm && descNorm.includes(pNomNorm));
+          if (matchesId || matchesName) {
+            totalPaidForPerson += monto;
+            const isThisWeek = refMatches.some(tag => tag.endsWith(`_${_lpWeekStartStr}]`))
+              || (String(g.fecha || '').slice(0, 10) >= _lpWeekStartStr && String(g.fecha || '').slice(0, 10) <= _lpWeekEndStr);
+            if (isThisWeek) cosechaPaidWeek += monto;
+          }
+        }
+      });
+
+      const cosechaPending = Math.max(0, cosechaEarnedWeek - cosechaPaidWeek);
+      const pending = Math.round(pendingJornal + cosechaPending);
+      const totalPaid = Math.round(totalPaidForPerson);
+      const totalEarned = Math.round(totalPaid + pending);
 
       if (paid > 0) totalPagadoSemana += paid;
       if (pending > 0) {
@@ -350,6 +394,9 @@ export async function renderListaPersonal() {
         days,
         pending,
         paid,
+        totalPaid,
+        totalEarned,
+        cosechaPending,
         diario,
         todayEstado,
         todayFromActivity: todayHasActivity,
@@ -364,17 +411,29 @@ export async function renderListaPersonal() {
 
     return `
       <style>
-        .lp-summary-grid {
-          display: grid;
-          grid-template-columns: 1fr 1fr;
-          gap: 10px;
+        .lp-summary-hero {
+          background: linear-gradient(135deg, #f4f8f2 0%, #edf4eb 100%);
+          border: 1px solid #dbe6d8;
+          border-radius: 20px;
+          padding: 16px 18px;
           margin-bottom: 14px;
         }
-        .lp-summary-card {
-          background: #ffffff;
-          border: 1px solid #e6ece4;
-          border-radius: 16px;
-          padding: 12px 14px;
+        .lp-summary-top {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 12px;
+          flex-wrap: wrap;
+        }
+        .lp-summary-footer {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 10px;
+          margin-top: 12px;
+          padding-top: 10px;
+          border-top: 1px solid rgba(45, 62, 44, 0.1);
+          flex-wrap: wrap;
         }
         .lp-status-pill {
           height: 30px;
@@ -523,39 +582,51 @@ export async function renderListaPersonal() {
             `
           })}
         </div>
-        <section class="lp-summary-grid" id="personal-summary-grid">
-          <div class="lp-summary-card">
-            <div style="font-size:12px; color:#5a6b58; font-weight:600;">Total pagado</div>
-            <div id="lp-sum-total-pagado" style="font-size:21px; font-weight:800; color:${totalPagadoColaboradores > 0 ? '#1b6e1b' : '#111827'}; margin-top:2px; line-height:1.15;">L ${totalPagadoColaboradores.toLocaleString('es-HN')}</div>
-            <div style="font-size:12px; color:#5a6b58; margin-top:2px;">
+        <section class="lp-summary-hero" id="personal-summary-grid">
+          <div class="lp-summary-top">
+            <div style="min-width:0; flex:1;">
+              <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                <span style="font-size:12.5px; color:#4f614d; font-weight:700;">Por pagar esta semana</span>
+                ${totalPorPagar > 0 ? `
+                  <span id="lp-sum-colabs" style="display:inline-flex; align-items:center; gap:5px; padding:2px 9px; border-radius:999px; background:#fff7e0; border:1px solid #f2d99b; color:#92400e; font-size:11px; font-weight:800;">
+                    <span style="width:6px; height:6px; border-radius:50%; background:#d97706;"></span>
+                    ${colabPorPagar} ${colabPorPagar === 1 ? 'colaborador' : 'colaboradores'}
+                  </span>
+                ` : `
+                  <span id="lp-sum-colabs" style="display:inline-flex; align-items:center; gap:4px; padding:2px 9px; border-radius:999px; background:#e2f2e0; border:1px solid #c5e2c1; color:#1b6e1b; font-size:11px; font-weight:800;">
+                    ${totalPagadoSemana > 0 ? '✓ Al día' : 'Sin pendientes'}
+                  </span>
+                `}
+              </div>
+              <div id="lp-sum-por-pagar" style="font-size:28px; font-weight:800; color:${totalPorPagar > 0 ? '#b34200' : '#1b6e1b'}; margin-top:4px; line-height:1.1; letter-spacing:-0.4px;">
+                <span style="font-size:17px; font-weight:700; margin-right:3px;">L</span>${totalPorPagar.toLocaleString('es-HN')}
+              </div>
+            </div>
+            ${totalPorPagar > 0 ? `
+              <button type="button" id="lp-send-week-gastos-btn" onclick="window.enviarSemanaPersonalAGastos()" style="height:40px; padding:0 16px; border-radius:999px; border:none; background:#2d3e2c; color:#ffffff; font-family:'Work Sans',sans-serif; font-size:12.5px; font-weight:700; cursor:pointer; display:inline-flex; align-items:center; justify-content:center; gap:6px; flex-shrink:0; box-shadow:0 3px 10px rgba(45,62,44,0.2);">
+                <span class="material-symbols-outlined" style="font-size:17px;">payments</span>
+                <span>Enviar a Cuentas</span>
+              </button>
+            ` : (totalPagadoSemana > 0 ? `
+              <button type="button" onclick="window.navigateTo('gastos')" style="height:36px; padding:0 14px; border-radius:999px; border:1px solid #c5dcc0; background:#ffffff; color:#1b6e1b; font-family:'Work Sans',sans-serif; font-size:12px; font-weight:700; cursor:pointer; display:inline-flex; align-items:center; justify-content:center; gap:5px; flex-shrink:0;">
+                <span class="material-symbols-outlined" style="font-size:16px;">check_circle</span>
+                <span>Ver en Cuentas</span>
+              </button>
+            ` : '')}
+          </div>
+          <div class="lp-summary-footer">
+            <div style="display:inline-flex; align-items:center; gap:6px; font-size:12.5px; color:#4f614d; font-weight:600;">
+              <span class="material-symbols-outlined" style="font-size:16px; color:${totalPagadoColaboradores > 0 ? '#1b6e1b' : '#7b8a78'};">account_balance_wallet</span>
+              <span>Total pagado:</span>
+              <strong id="lp-sum-total-pagado" style="font-size:13.5px; font-weight:800; color:${totalPagadoColaboradores > 0 ? '#1b6e1b' : '#111827'};">L ${totalPagadoColaboradores.toLocaleString('es-HN')}</strong>
+            </div>
+            <span style="font-size:11.5px; color:#6b7c69; font-weight:600;">
               ${(totalPagadoJornales > 0 && totalPagadoCosecha > 0)
                 ? `Jornales: L${Math.round(totalPagadoJornales).toLocaleString('es-HN')} · Cosecha: L${Math.round(totalPagadoCosecha).toLocaleString('es-HN')}`
                 : (totalPagadoColaboradores > 0
                   ? `${allPersonalData.length} ${allPersonalData.length === 1 ? 'colaborador' : 'colaboradores'}`
                   : 'Sin pagos registrados')}
-            </div>
-          </div>
-          <div class="lp-summary-card" style="display:flex; flex-direction:column; justify-content:space-between;">
-            <div>
-              <div style="font-size:12px; color:#5a6b58; font-weight:600;">Por pagar esta semana</div>
-              <div id="lp-sum-por-pagar" style="font-size:21px; font-weight:800; color:${totalPorPagar > 0 ? '#b34200' : '#1b6e1b'}; margin-top:2px; line-height:1.15;">L ${totalPorPagar.toLocaleString('es-HN')}</div>
-              <div id="lp-sum-colabs" style="font-size:12px; color:#5a6b58; margin-top:2px;">
-                ${totalPorPagar > 0
-                  ? `${colabPorPagar} ${colabPorPagar === 1 ? 'colaborador' : 'colaboradores'}`
-                  : (totalPagadoSemana > 0 ? `✔ Al día (L ${totalPagadoSemana.toLocaleString('es-HN')} en Cuentas)` : 'Sin pagos pendientes')}
-              </div>
-            </div>
-            ${totalPorPagar > 0 ? `
-              <button type="button" id="lp-send-week-gastos-btn" onclick="window.enviarSemanaPersonalAGastos()" style="margin-top:8px; width:100%; height:32px; border-radius:999px; border:none; background:#2d3e2c; color:#ffffff; font-family:'Work Sans',sans-serif; font-size:11.5px; font-weight:700; cursor:pointer; display:flex; align-items:center; justify-content:center; gap:5px;">
-                <span class="material-symbols-outlined" style="font-size:15px;">payments</span>
-                <span>Enviar a Cuentas</span>
-              </button>
-            ` : (totalPagadoSemana > 0 ? `
-              <button type="button" onclick="window.navigateTo('gastos')" style="margin-top:8px; width:100%; height:30px; border-radius:999px; border:1px solid #d5e2d2; background:#eff4ed; color:#1b6e1b; font-family:'Work Sans',sans-serif; font-size:11.5px; font-weight:700; cursor:pointer; display:flex; align-items:center; justify-content:center; gap:4px;">
-                <span class="material-symbols-outlined" style="font-size:14px;">check_circle</span>
-                <span>Ver en Cuentas →</span>
-              </button>
-            ` : '')}
+            </span>
           </div>
         </section>
 
@@ -921,9 +992,43 @@ export function initListaPersonal() {
     window.Snackbar.confirm(`¿Eliminar a ${name}?`, async () => {
       try {
         await restFetch(`/rest/v1/personal?id=eq.${encodeURIComponent(id)}`, { method: 'DELETE' });
+        await db.personal.delete(id).catch(() => {});
+        // Limpiar registros de cosecha [COSECHA_JSON] de este colaborador para que no quede fantasma en los lotes
+        try {
+          const eid = window._currentEmpresaId || localStorage.getItem('current_empresa_id') || '';
+          const empFilter = eid ? `empresa_id=eq.${encodeURIComponent(eid)}&` : '';
+          const nomNorm = lpNormText(name);
+          const apps = await restFetch(`/rest/v1/lote_aplicaciones?${empFilter}select=id,observaciones`).catch(() => []);
+          for (const app of (Array.isArray(apps) ? apps : [])) {
+            const obs = String(app?.observaciones || '');
+            if (!obs.startsWith('[COSECHA_JSON]')) continue;
+            try {
+              const parsed = JSON.parse(obs.slice('[COSECHA_JSON]'.length));
+              if (!Array.isArray(parsed?.registros)) continue;
+              const filtered = parsed.registros.filter(r => {
+                const matchId = r?.personal_id && String(r.personal_id) === String(id);
+                const matchName = nomNorm && r?.nombre && lpNormText(r.nombre) === nomNorm;
+                return !(matchId || matchName);
+              });
+              if (filtered.length !== parsed.registros.length) {
+                parsed.registros = filtered;
+                await restFetch(`/rest/v1/lote_aplicaciones?id=eq.${encodeURIComponent(app.id)}`, {
+                  method: 'PATCH',
+                  body: JSON.stringify({ observaciones: '[COSECHA_JSON]' + JSON.stringify(parsed) })
+                }).catch(() => {});
+              }
+            } catch (_) {}
+          }
+        } catch (_) {}
+
         window.Snackbar.show('Personal eliminado');
         window.clearScreenCache?.('personal');
-        window.navigateTo('personal');
+        window.clearScreenCache?.('detalle_lote');
+        if (typeof window._refreshListaPersonalView === 'function') {
+          await window._refreshListaPersonalView();
+        } else {
+          window.navigateTo('personal');
+        }
       } catch (err) {
         window.Snackbar.show('Error: ' + err.message, { type: 'error' });
       }

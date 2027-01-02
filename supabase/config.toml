@@ -395,6 +395,11 @@ entrypoint = "./functions/send-invite/index.ts"
 enabled = true
 verify_jwt = false
 entrypoint = "./functions/send-push-notification/index.ts"
+
+[functions.sync-cafe-cortero]
+enabled = true
+verify_jwt = false
+entrypoint = "./functions/sync-cafe-cortero/index.ts"
 # Specifies static files to be bundled with the function. Supports glob patterns.
 # For example, if you want to serve static HTML pages in your function:
 # static_files = [ "./functions/send-invite/*.html" ]

@@ -1251,19 +1251,28 @@ function renderCuentasUI() {
               : dayCountLbl;
             const sign = isIngreso ? '+' : '–';
             const dayPillHtml = day.subLabel ? cafetalSubPillHtml(day.subLabel, false) : '';
+            const dayIdsCsv = day.items.map(it => String(it.id)).join(',');
             return `
               <div class="cuentas-mov-day-card">
-                <div class="cuentas-day-header" data-day-key="${escapeHtml(dayKey)}" data-single-day="${isSingleDay ? '1' : '0'}">
-                  <div style="min-width:0; flex:1;">
-                    <div class="cuentas-day-title" style="display:flex; align-items:center; flex-wrap:wrap; gap:6px;">
-                      <span>${escapeHtml(day.title)}</span>
-                      ${dayPillHtml}
+                <div class="cuentas-group-swipe-wrap" data-group-ids="${escapeHtml(dayIdsCsv)}" data-group-title="${escapeHtml(day.title)}" style="position:relative; overflow:hidden; border-radius:14px;">
+                  <div class="cuentas-group-swipe-bg" style="position:absolute; inset:0; background:transparent; display:flex; align-items:center; padding:0 16px; pointer-events:none;">
+                    <div class="cuentas-group-swipe-del" style="color:#ffffff; display:flex; align-items:center; gap:6px; font-size:12.5px; font-weight:700; opacity:0;">
+                      <span class="material-symbols-outlined" style="font-size:18px;">delete_sweep</span>
+                      <span>Eliminar (${day.items.length})</span>
                     </div>
-                    <div class="cuentas-day-sub">${escapeHtml(daySubLine)}</div>
                   </div>
-                  <div style="display:flex; align-items:center; gap:4px; flex-shrink:0;">
-                    <span class="cuentas-day-amt" style="color:${accentColor};">${sign} ${formatShortL(day.total)}</span>
-                    <span class="material-symbols-outlined cuentas-day-chev" style="transform:${isDayOpen ? 'rotate(180deg)' : 'rotate(0deg)'};">keyboard_arrow_down</span>
+                  <div class="cuentas-day-header cuentas-group-swipe-fg" data-day-key="${escapeHtml(dayKey)}" data-single-day="${isSingleDay ? '1' : '0'}" style="position:relative; z-index:2; background:#ffffff; padding:8px 10px; border-radius:12px; touch-action:pan-y;">
+                    <div style="min-width:0; flex:1;">
+                      <div class="cuentas-day-title" style="display:flex; align-items:center; flex-wrap:wrap; gap:6px;">
+                        <span>${escapeHtml(day.title)}</span>
+                        ${dayPillHtml}
+                      </div>
+                      <div class="cuentas-day-sub">${escapeHtml(daySubLine)}</div>
+                    </div>
+                    <div style="display:flex; align-items:center; gap:4px; flex-shrink:0;">
+                      <span class="cuentas-day-amt" style="color:${accentColor};">${sign} ${formatShortL(day.total)}</span>
+                      <span class="material-symbols-outlined cuentas-day-chev" style="transform:${isDayOpen ? 'rotate(180deg)' : 'rotate(0deg)'};">keyboard_arrow_down</span>
+                    </div>
                   </div>
                 </div>
                 <div class="cuentas-day-body" style="display:${isDayOpen ? 'block' : 'none'};">
@@ -1315,6 +1324,14 @@ function renderCuentasUI() {
                       `;
                     }).join('')}
                   </div>
+                  ${day.items.length > 1 ? `
+                    <div style="display:flex; justify-content:flex-end; margin-top:8px; padding-top:8px; border-top:1px dashed #e6ece4;">
+                      <button type="button" onclick="event.stopPropagation(); window.confirmDeleteGastoGroup('${escapeHtml(day.items.map(it => String(it.id)).join(','))}', '${escapeHtml(String(day.title || '').replace(/'/g, ''))}')" style="display:inline-flex; align-items:center; gap:5px; padding:6px 12px; border-radius:999px; border:1px solid #f2c7c3; background:#fff5f4; color:#b3261e; font-family:'Work Sans',sans-serif; font-size:12px; font-weight:700; cursor:pointer;">
+                        <span class="material-symbols-outlined" style="font-size:15px;">delete_sweep</span>
+                        <span>Eliminar todos (${day.items.length})</span>
+                      </button>
+                    </div>
+                  ` : ''}
                 </div>
               </div>
             `;
@@ -1322,26 +1339,35 @@ function renderCuentasUI() {
         </div>
       `;
 
+      const catIdsCsv = cat.items.map(it => String(it.id)).join(',');
       return `
-        <div class="cuentas-cat-card ${isOpen ? 'is-open' : ''}" data-cat-key="${escapeHtml(catKey)}">
-          <div class="cuentas-cat-header">
-            <div style="display:flex; align-items:center; gap:10px; min-width:0; flex:1;">
-              ${cat.dotColor ? `<span style="width:12px; height:12px; border-radius:50%; background:${escapeHtml(cat.dotColor)}; flex-shrink:0;"></span>` : ''}
-              <div style="min-width:0; flex:1;">
-                <div class="cuentas-cat-name">${escapeHtml(cat.name)}</div>
-                <div class="cuentas-cat-sub">${escapeHtml(subtitleText)}</div>
+        <div class="cuentas-group-swipe-wrap" data-group-ids="${escapeHtml(catIdsCsv)}" data-group-title="${escapeHtml(cat.name)}" data-cat-swipe="1" style="position:relative; overflow:hidden; border-radius:20px; margin-bottom:10px;">
+          <div class="cuentas-group-swipe-bg" style="position:absolute; inset:0; background:transparent; display:flex; align-items:center; padding:0 20px; pointer-events:none;">
+            <div class="cuentas-group-swipe-del" style="color:#ffffff; display:flex; align-items:center; gap:6px; font-size:13px; font-weight:800; opacity:0;">
+              <span class="material-symbols-outlined" style="font-size:20px;">delete_sweep</span>
+              <span>Eliminar (${cat.items.length})</span>
+            </div>
+          </div>
+          <div class="cuentas-cat-card cuentas-group-swipe-fg ${isOpen ? 'is-open' : ''}" data-cat-key="${escapeHtml(catKey)}" style="position:relative; z-index:2; margin-bottom:0; touch-action:pan-y;">
+            <div class="cuentas-cat-header">
+              <div style="display:flex; align-items:center; gap:10px; min-width:0; flex:1;">
+                ${cat.dotColor ? `<span style="width:12px; height:12px; border-radius:50%; background:${escapeHtml(cat.dotColor)}; flex-shrink:0;"></span>` : ''}
+                <div style="min-width:0; flex:1;">
+                  <div class="cuentas-cat-name">${escapeHtml(cat.name)}</div>
+                  <div class="cuentas-cat-sub">${escapeHtml(subtitleText)}</div>
+                </div>
+              </div>
+              <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
+                <span class="cuentas-cat-amt" style="color:${accentColor};">${formatShortL(cat.total)}</span>
+                <span class="material-symbols-outlined cuentas-cat-chev" style="transform:${isOpen ? 'rotate(180deg)' : 'rotate(0deg)'};">keyboard_arrow_down</span>
               </div>
             </div>
-            <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
-              <span class="cuentas-cat-amt" style="color:${accentColor};">${formatShortL(cat.total)}</span>
-              <span class="material-symbols-outlined cuentas-cat-chev" style="transform:${isOpen ? 'rotate(180deg)' : 'rotate(0deg)'};">keyboard_arrow_down</span>
+            <div class="cuentas-bar-track" style="background:${trackColor};">
+              <div class="cuentas-bar-fill" style="width:${barPct}%; background:${barColor};"></div>
             </div>
-          </div>
-          <div class="cuentas-bar-track" style="background:${trackColor};">
-            <div class="cuentas-bar-fill" style="width:${barPct}%; background:${barColor};"></div>
-          </div>
-          <div class="cuentas-cat-body" style="display:${isOpen ? 'block' : 'none'};">
-            ${itemsHtml}
+            <div class="cuentas-cat-body" style="display:${isOpen ? 'block' : 'none'};">
+              ${itemsHtml}
+            </div>
           </div>
         </div>
       `;
@@ -1379,6 +1405,7 @@ function renderCuentasUI() {
     const bar = card.querySelector('.cuentas-bar-track');
     const catKey = card.dataset.catKey;
     const toggle = () => {
+      if (card.dataset.didSwipe === '1') return;
       if (expandedCats.has(catKey)) expandedCats.delete(catKey);
       else expandedCats.add(catKey);
       renderCuentasUI();
@@ -1387,10 +1414,95 @@ function renderCuentasUI() {
     if (bar) bar.addEventListener('click', toggle);
   });
 
+  // Wire swipe-right-to-delete on category/sector and day/week group cards (touch + mouse)
+  sectionsWrap.querySelectorAll('.cuentas-group-swipe-wrap').forEach(wrap => {
+    const fg = wrap.querySelector(':scope > .cuentas-group-swipe-fg');
+    const bg = wrap.querySelector(':scope > .cuentas-group-swipe-bg');
+    const del = bg?.querySelector('.cuentas-group-swipe-del');
+    const idsCsv = wrap.dataset.groupIds || '';
+    const gTitle = wrap.dataset.groupTitle || '';
+    const isCatSwipe = wrap.dataset.catSwipe === '1';
+    if (!fg || !bg || !idsCsv) return;
+
+    let startX = 0, startY = 0, dx = 0, dragging = false, lockedAxis = null;
+
+    const canStartFrom = (target) => {
+      if (!target || target.closest('button')) return false;
+      if (isCatSwipe) {
+        if (target.closest('.cuentas-cat-body')) return false;
+      }
+      return true;
+    };
+
+    const onStart = (x, y) => {
+      startX = x; startY = y; dx = 0; dragging = true; lockedAxis = null;
+      fg.style.transition = 'none';
+    };
+    const onMove = (x, y, ev) => {
+      if (!dragging) return;
+      const diffX = x - startX;
+      const diffY = y - startY;
+      if (!lockedAxis && (Math.abs(diffX) > 8 || Math.abs(diffY) > 8)) {
+        lockedAxis = Math.abs(diffX) > Math.abs(diffY) ? 'x' : 'y';
+      }
+      if (lockedAxis !== 'x') return;
+      if (diffX <= 0) {
+        dx = 0;
+        fg.style.transform = 'translateX(0)';
+        return;
+      }
+      if (ev && ev.cancelable) ev.preventDefault();
+      fg.dataset.didSwipe = '1';
+      dx = Math.min(130, diffX);
+      fg.style.transform = `translateX(${dx}px)`;
+      bg.style.background = '#c62828';
+      if (del) del.style.opacity = String(Math.min(1, dx / 55));
+    };
+    const onEnd = () => {
+      if (!dragging) return;
+      dragging = false;
+      const triggered = dx > 72;
+      fg.style.transition = 'transform .2s ease';
+      fg.style.transform = 'translateX(0)';
+      setTimeout(() => {
+        bg.style.background = 'transparent';
+        if (del) del.style.opacity = '0';
+        delete fg.dataset.didSwipe;
+      }, 200);
+      if (triggered) {
+        window.confirmDeleteGastoGroup(idsCsv, gTitle);
+      }
+    };
+
+    fg.addEventListener('touchstart', (e) => {
+      if (!canStartFrom(e.target)) return;
+      onStart(e.touches[0].clientX, e.touches[0].clientY);
+    }, { passive: true });
+    fg.addEventListener('touchmove', (e) => {
+      onMove(e.touches[0].clientX, e.touches[0].clientY, e);
+    }, { passive: false });
+    fg.addEventListener('touchend', onEnd);
+    fg.addEventListener('touchcancel', onEnd);
+
+    fg.addEventListener('mousedown', (e) => {
+      if (e.button !== 0 || !canStartFrom(e.target)) return;
+      onStart(e.clientX, e.clientY);
+      const mm = (ev) => onMove(ev.clientX, ev.clientY, ev);
+      const mu = () => {
+        window.removeEventListener('mousemove', mm);
+        window.removeEventListener('mouseup', mu);
+        onEnd();
+      };
+      window.addEventListener('mousemove', mm);
+      window.addEventListener('mouseup', mu);
+    });
+  });
+
   // Wire day accordions inside categories
   sectionsWrap.querySelectorAll('.cuentas-day-header').forEach(hdr => {
     hdr.addEventListener('click', (e) => {
       e.stopPropagation();
+      if (hdr.dataset.didSwipe === '1') return;
       const dayKey = hdr.dataset.dayKey;
       const isSingle = hdr.dataset.singleDay === '1';
       const card = hdr.closest('.cuentas-mov-day-card');
@@ -2155,11 +2267,39 @@ window.confirmDeleteGasto = (id, desc) => {
         _allGastos = _allGastos.filter(x => String(x.id) !== String(id));
         window.Snackbar.show('Movimiento eliminado');
         window.clearScreenCache?.('gastos');
+        window.clearScreenCache?.('personal');
         renderCuentasUI();
       }
     },
     null,
     { confirmText: 'Eliminar', cancelText: 'No' }
+  );
+};
+
+window.confirmDeleteGastoGroup = (idsCsv, groupTitle) => {
+  const ids = String(idsCsv || '').split(',').map(s => s.trim()).filter(Boolean);
+  if (!ids.length) return;
+  window.Snackbar.confirm(
+    `¿Eliminar los <b>${ids.length}</b> movimientos de <b>${escapeHtml(groupTitle || 'este grupo')}</b>?`,
+    async () => {
+      try {
+        const results = await Promise.all(
+          ids.map(id => supabase.from('gastos').delete().eq('id', id))
+        );
+        const firstErr = results.find(r => r?.error)?.error;
+        if (firstErr) throw firstErr;
+        const idSet = new Set(ids.map(String));
+        _allGastos = _allGastos.filter(x => !idSet.has(String(x.id)));
+        window.Snackbar.show(`✔ ${ids.length} movimientos eliminados`);
+        window.clearScreenCache?.('gastos');
+        window.clearScreenCache?.('personal');
+        renderCuentasUI();
+      } catch (err) {
+        window.Snackbar.show('Error al eliminar grupo: ' + (err?.message || err), { type: 'error' });
+      }
+    },
+    null,
+    { confirmText: `Eliminar (${ids.length})`, cancelText: 'Cancelar' }
   );
 };
 

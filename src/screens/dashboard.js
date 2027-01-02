@@ -434,6 +434,36 @@ export async function renderDashboard() {
           font-weight: 800;
           letter-spacing: -0.3px;
         }
+        .lote-m3-sheet.cos-compact-header #lote-sheet-header-row {
+          border-bottom: none !important;
+          padding-bottom: 8px !important;
+        }
+        .lote-m3-sheet.cos-compact-header #lote-sheet-full-detail {
+          margin-top: 2px !important;
+          padding-top: 0 !important;
+        }
+        #lote-bottom-sheet #dl-sheet-pills-carousel {
+          position: sticky;
+          top: 0;
+          z-index: 25;
+          background: #ffffff;
+          height: 52px;
+          box-sizing: border-box;
+          padding: 6px 0 10px !important;
+          margin-bottom: 0 !important;
+        }
+        #lote-bottom-sheet .da-calendar-layout {
+          overflow: visible !important;
+        }
+        #lote-bottom-sheet .da-calendar-card {
+          position: sticky;
+          top: 52px;
+          z-index: 20;
+          background: #ffffff !important;
+          padding-top: 8px !important;
+          padding-bottom: 10px !important;
+          margin-bottom: 6px !important;
+        }
         .lote-sheet-stats {
           display: flex;
           align-items: center;
@@ -1032,7 +1062,7 @@ export async function initDashboard() {
 
     return `
       <!-- Header fijo (no se mueve ni lo tapa el contenido al hacer scroll) -->
-      <div style="flex-shrink:0; position:relative; z-index:1000; background:#ffffff; margin:-8px -18px 0; padding:8px 18px 0;">
+      <div id="lote-sheet-header" style="flex-shrink:0; position:relative; z-index:1000; background:#ffffff; margin:-8px -18px 0; padding:8px 18px 0;">
         <!-- Fila superior: Drag Handle centrado + Botón X arriba a la derecha -->
         <div style="position:relative; display:flex; align-items:center; justify-content:center; padding: 8px 0 18px; min-height: 36px;">
           <div class="lote-sheet-handle-box" id="lote-sheet-handle-box" title="Desliza o toca para expandir" style="padding: 4px 24px; width: auto;">
@@ -1044,16 +1074,21 @@ export async function initDashboard() {
         </div>
 
         <!-- Header compacto: Nombre del lote + plantas y hectáreas debajo + 3 puntos (Bottom Sheet) -->
-        <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; padding: 4px 0 14px; border-bottom: 1px solid rgba(45, 62, 44, 0.12);">
+        <div id="lote-sheet-header-row" style="display:flex; align-items:center; justify-content:space-between; gap:10px; padding: 4px 0 14px; border-bottom: 1px solid rgba(45, 62, 44, 0.12);">
           <div style="display:flex; flex-direction:column; gap:3px; flex:1; min-width:0;">
             <h3 class="lote-sheet-title" style="margin:0; font-size:19px; font-weight:800; color:#1e3e2b; line-height:1.2; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(formatLoteNombre(lote.nombre))}</h3>
-            <div style="display:inline-flex; align-items:center; gap:5px; color:#5a6b58; font-weight:600; font-size:12.5px; line-height:1.2;">
+            <div id="lote-sheet-sub" style="display:inline-flex; align-items:center; gap:5px; color:#5a6b58; font-weight:600; font-size:12.5px; line-height:1.2;">
               <span>${plantasCount} plantas</span>${haStr ? `<span style="color:#8a4b19;">• ${haStr}</span>` : ''}
             </div>
           </div>
-          <button type="button" id="lote-sheet-more-btn" style="width:36px; height:36px; border-radius:50%; background:transparent; border:none; color:#1e3e2b; display:flex; align-items:center; justify-content:center; cursor:pointer; flex-shrink:0;" title="Opciones del Lote" aria-label="Opciones del Lote">
-            <span class="material-symbols-outlined" style="font-size:22px;">more_vert</span>
-          </button>
+          <div style="display:flex; align-items:center; gap:4px; flex-shrink:0;">
+            <button type="button" id="lote-sheet-toggle-map" style="display:none; width:36px; height:36px; border-radius:50%; background:${localStorage.getItem('finca_lote_map_visible') === '0' ? 'transparent' : '#eff4ed'}; border:none; color:${localStorage.getItem('finca_lote_map_visible') === '0' ? '#7b8a78' : '#1e3e2b'}; align-items:center; justify-content:center; cursor:pointer; flex-shrink:0;" title="${localStorage.getItem('finca_lote_map_visible') === '0' ? 'Mostrar mapa del lote' : 'Ocultar mapa del lote'}" aria-label="Mostrar u ocultar mapa del lote">
+              <span class="material-symbols-outlined" style="font-size:20px;">${localStorage.getItem('finca_lote_map_visible') === '0' ? 'visibility_off' : 'visibility'}</span>
+            </button>
+            <button type="button" id="lote-sheet-more-btn" style="width:36px; height:36px; border-radius:50%; background:transparent; border:none; color:#1e3e2b; display:flex; align-items:center; justify-content:center; cursor:pointer; flex-shrink:0;" title="Opciones del Lote" aria-label="Opciones del Lote">
+              <span class="material-symbols-outlined" style="font-size:22px;">more_vert</span>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -1298,14 +1333,43 @@ export async function initDashboard() {
     if (!sheet) return;
 
     sheet.scrollTop = 0;
+    sheet.classList.remove('cos-compact-header');
     sheet.innerHTML = buildLoteBottomSheetHtml(lote, apps);
     sheet.classList.add('open', 'expanded');
     if (scrim) scrim.classList.add('open', 'expanded');
 
+    window._activeLoteSheetTab = 'manejo';
     // Attach close button
     document.getElementById('lote-sheet-close')?.addEventListener('click', (e) => {
       e.stopPropagation();
+      if (window._activeLoteSheetTab && window._activeLoteSheetTab !== 'manejo' && typeof window._switchSheetTab === 'function') {
+        window._switchSheetTab('manejo');
+        return;
+      }
       clearLoteSelection();
+    });
+
+    // Botón ojo -> mostrar u ocultar mapa satelital del lote en Manejo de lote
+    document.getElementById('lote-sheet-toggle-map')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const currentlyHidden = localStorage.getItem('finca_lote_map_visible') === '0';
+      const nextVisible = currentlyHidden;
+      localStorage.setItem('finca_lote_map_visible', nextVisible ? '1' : '0');
+      const btn = document.getElementById('lote-sheet-toggle-map');
+      if (btn) {
+        btn.style.background = nextVisible ? '#eff4ed' : 'transparent';
+        btn.style.color = nextVisible ? '#1e3e2b' : '#7b8a78';
+        btn.title = nextVisible ? 'Ocultar mapa del lote' : 'Mostrar mapa del lote';
+        const icon = btn.querySelector('.material-symbols-outlined');
+        if (icon) icon.textContent = nextVisible ? 'visibility' : 'visibility_off';
+      }
+      const mapWrap = document.getElementById('dl-embedded-sheet-map-wrap');
+      if (mapWrap) {
+        mapWrap.style.display = nextVisible ? 'block' : 'none';
+        if (nextVisible) {
+          setTimeout(() => window._refitDlEmbeddedMap?.(), 60);
+        }
+      }
     });
 
     // Botón 3 puntos -> abre Bottom Sheet de acciones del lote (Editar / Eliminar)
@@ -2732,7 +2796,18 @@ export async function initDashboard() {
           }
         }
         const mapWrap = document.getElementById('dl-embedded-sheet-map-wrap');
-        if (mapWrap) mapWrap.style.display = activeSheetTab === 'manejo' ? 'block' : 'none';
+        const mapVisiblePref = localStorage.getItem('finca_lote_map_visible') !== '0';
+        if (mapWrap) {
+          const shouldShowMap = activeSheetTab === 'manejo' && mapVisiblePref;
+          mapWrap.style.display = shouldShowMap ? 'block' : 'none';
+          if (shouldShowMap) {
+            setTimeout(() => window._refitDlEmbeddedMap?.(), 60);
+          }
+        }
+        const toggleMapBtn = document.getElementById('lote-sheet-toggle-map');
+        if (toggleMapBtn) {
+          toggleMapBtn.style.display = (activeSheetTab === 'manejo' && !!mapWrap) ? 'flex' : 'none';
+        }
       };
       window._onPlanDateChangeForFooter = () => {
         currentExpandedPlanActivity = null;
@@ -2744,6 +2819,12 @@ export async function initDashboard() {
       };
       window._switchSheetTab = (tab) => {
         activeSheetTab = tab;
+        window._activeLoteSheetTab = tab;
+        document.getElementById('lote-bottom-sheet')?.classList.toggle('cos-compact-header', tab === 'cosecha');
+        const pillsCarousel = document.getElementById('dl-sheet-pills-carousel');
+        if (pillsCarousel) {
+          pillsCarousel.style.display = tab === 'manejo' ? 'flex' : 'none';
+        }
         document.querySelectorAll('#dl-sheet-pills-carousel .dl-sheet-pill').forEach(pill => {
           const active = pill.dataset.tab === tab;
           pill.style.background = active ? '#2d3e2c' : '#ffffff';

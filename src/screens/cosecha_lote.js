@@ -1,6 +1,7 @@
 import { restFetch } from '../auth.js';
 import { supabase } from '../supabase.js';
 import { showModal, closeModal } from '../modals.js';
+import { syncCosechaToCafeCortero } from '../utils/cafe_cortero_sync.js';
 
 const DAYS_SHORT = ['DOM', 'LUN', 'MAR', 'MIÉ', 'JUE', 'VIE', 'SÁB'];
 const DAYS_FULL = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
@@ -148,16 +149,28 @@ export function createCosechaController(lote, containerId = 'dl-cosecha-wrap') {
       const weIso = fmtIso(days[6]);
       const eid = window._currentEmpresaId || localStorage.getItem('current_empresa_id') || lote?.empresa_id || '';
 
-      const [personalRes, appsQuery, gastosQuery] = await Promise.all([
+      const [personalRes, appsQuery, gastosQuery, cfgRes] = await Promise.all([
         restFetch('/rest/v1/personal?order=nombre.asc&select=*').catch(async () => {
           const loc = await supabase.from('personal').select('*').catch(() => ({ data: [] }));
           return (loc?.data || []).sort((a, b) => String(a.nombre || '').localeCompare(String(b.nombre || '')));
         }),
         supabase.from('lote_aplicaciones').select('*').eq('lote_id', lote.id).catch(() => ({ data: [] })),
-        supabase.from('gastos').select('*').eq('lote_id', lote.id).catch(() => ({ data: [] }))
+        supabase.from('gastos').select('*').eq('lote_id', lote.id).catch(() => ({ data: [] })),
+        empresaId
+          ? restFetch(`/rest/v1/empresa_config?empresa_id=eq.${encodeURIComponent(empresaId)}&select=precio_lata`).catch(() => [])
+          : Promise.resolve([])
       ]);
 
+      const dbPrecio = Number(Array.isArray(cfgRes) ? cfgRes[0]?.precio_lata : cfgRes?.precio_lata);
+      if (dbPrecio > 0) {
+        precioLata = dbPrecio;
+        localStorage.setItem(priceKey, String(dbPrecio));
+      }
+
       allPersonal = Array.isArray(personalRes) ? personalRes : [];
+      const activePersonalIds = new Set(allPersonal.map(p => String(p.id)));
+      const normColName = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
+      const activePersonalNames = new Set(allPersonal.map(p => normColName(p.nombre)).filter(Boolean));
       const allLoteApps = Array.isArray(appsQuery?.data) ? appsQuery.data : [];
       const apps = allLoteApps.filter(app => {
         const f = String(app.fecha || '').slice(0, 10);
@@ -179,6 +192,19 @@ export function createCosechaController(lote, containerId = 'dl-cosecha-wrap') {
         }
       });
 
+      const isDeletedUnpaidCollector = (r, wKey) => {
+        if (!allPersonal.length) return false;
+        const pid = r?.personal_id ? String(r.personal_id) : '';
+        const nNorm = normColName(r?.nombre);
+        const isActive = (pid && activePersonalIds.has(pid)) || (nNorm && activePersonalNames.has(nNorm));
+        if (isActive) return false;
+        const colKey = String(r?.personal_id || r?.nombre);
+        const paid = weekPaidMap.get(`[ref:cosecha_${lote.id}_${colKey}_${wKey}]`);
+        return !paid;
+      };
+
+      const todayLimitIso = fmtIso(new Date());
+      const currentWeekMondayIso = fmtIso(getMonday(new Date()));
       const allWeeksMap = new Map(); // wsIso -> Map<colKey, { colKey, personal_id, nombre, latas, pay }>
       let allLoteTotalLatas = 0;
       let allLoteTotalPay = 0;
@@ -190,6 +216,7 @@ export function createCosechaController(lote, containerId = 'dl-cosecha-wrap') {
         if (!parsed) return;
         const f = String(app.fecha || '').slice(0, 10);
         if (!/^\d{4}-\d{2}-\d{2}$/.test(f)) return;
+        if (f > todayLimitIso) return;
         const wKey = fmtIso(getMonday(new Date(`${f}T12:00:00`)));
         if (!allWeeksMap.has(wKey)) allWeeksMap.set(wKey, new Map());
         const weekCols = allWeeksMap.get(wKey);
@@ -197,6 +224,7 @@ export function createCosechaController(lote, containerId = 'dl-cosecha-wrap') {
         (Array.isArray(parsed.registros) ? parsed.registros : []).forEach(r => {
           const l = Number(r.latas) || 0;
           if (l <= 0) return;
+          if (isDeletedUnpaidCollector(r, wKey)) return;
           const colKey = String(r.personal_id || r.nombre);
           if (!weekCols.has(colKey)) {
             weekCols.set(colKey, {
@@ -316,6 +344,7 @@ export function createCosechaController(lote, containerId = 'dl-cosecha-wrap') {
             weekTitleFull: formatWeekTitleFullForIso(wKey),
             weekShort: formatWeekShortForIso(wKey),
             totalLatas,
+            allCols: Array.from(weekCols.values()),
             newCols,
             changedCols,
             paidTotal,
@@ -379,6 +408,7 @@ export function createCosechaController(lote, containerId = 'dl-cosecha-wrap') {
           rec.registros.forEach(r => {
             const l = Number(r.latas) || 0;
             if (l <= 0) return;
+            if (isDeletedUnpaidCollector(r, wsIso)) return;
             dLatas += l;
             weekTotalLatas += l;
             const pay = Math.round(l * pPrice);
@@ -498,24 +528,32 @@ export function createCosechaController(lote, containerId = 'dl-cosecha-wrap') {
             const totalTargetNew = activePendingWeeks.reduce((s, w) => s + w.targetTotal, 0);
             const isUpdateMode = activePendingWeeks.some(w => w.isUpdate);
             if (isUpdateMode) {
-              gastosBtn.style.background = '#fff4ed';
-              gastosBtn.style.borderColor = '#b34200';
+              gastosBtn.style.flexDirection = 'row';
+              gastosBtn.style.alignItems = 'center';
+              gastosBtn.style.justifyContent = 'center';
+              gastosBtn.style.gap = '6px';
+              gastosBtn.style.padding = '0 10px';
+              gastosBtn.style.background = '#fff3ea';
+              gastosBtn.style.borderColor = '#e6b896';
               gastosBtn.style.color = '#b34200';
               gastosBtn.innerHTML = `
-                <span style="font-size:11.5px; font-weight:800; line-height:1.15; white-space:nowrap;">Actualizar en Cuentas</span>
-                <span style="font-size:11px; line-height:1.15; white-space:nowrap;">
-                  <span style="text-decoration:line-through; color:#6b7280; font-weight:700;">L ${totalPaidPrev.toLocaleString('es-HN')}</span>
-                  <span style="color:#5a6b58;">→</span>
-                  <span style="font-weight:800; color:#b34200;">L ${totalTargetNew.toLocaleString('es-HN')}</span>
-                </span>
+                <span class="material-symbols-outlined" style="font-size:17px; color:#b34200; flex-shrink:0;">sync</span>
+                <span style="font-size:12.5px; font-weight:800; line-height:1; white-space:nowrap;">Actualizar</span>
+                <span style="background:#ffffff; border:1px solid #f0cdb3; color:#b34200; border-radius:999px; padding:3px 8px; font-size:12px; font-weight:800; line-height:1.1; white-space:nowrap;">L ${totalTargetNew.toLocaleString('es-HN')}</span>
               `;
             } else {
-              gastosBtn.style.background = '#ffffff';
-              gastosBtn.style.borderColor = '#2d3e2c';
-              gastosBtn.style.color = '#2d3e2c';
+              gastosBtn.style.flexDirection = 'row';
+              gastosBtn.style.alignItems = 'center';
+              gastosBtn.style.justifyContent = 'center';
+              gastosBtn.style.gap = '7px';
+              gastosBtn.style.padding = '0 12px';
+              gastosBtn.style.background = '#edf4eb';
+              gastosBtn.style.borderColor = '#c3d6bf';
+              gastosBtn.style.color = '#1e3e2b';
               gastosBtn.innerHTML = `
-                <span style="font-size:11.5px; font-weight:800; line-height:1.15; white-space:nowrap;">Enviar a Cuentas</span>
-                <span style="font-size:11.5px; font-weight:800; color:#2e7d32; line-height:1.15; white-space:nowrap;">L ${totalTargetNew.toLocaleString('es-HN')}</span>
+                <span class="material-symbols-outlined" style="font-size:17px; color:#2d3e2c; flex-shrink:0;">payments</span>
+                <span style="font-size:12.5px; font-weight:800; line-height:1; white-space:nowrap;">Pagar</span>
+                <span style="background:#ffffff; border:1px solid #cde0c9; color:#1b6e1b; border-radius:999px; padding:3px 9px; font-size:12.5px; font-weight:800; line-height:1.1; white-space:nowrap;">L ${totalTargetNew.toLocaleString('es-HN')}</span>
               `;
             }
           }
@@ -581,14 +619,14 @@ export function createCosechaController(lote, containerId = 'dl-cosecha-wrap') {
 
       const summaryBadgeHtml = showOtherInMain
         ? (otherHasUpdate
-          ? `<span style="display:inline-flex; align-items:center; gap:2px; background:#ffede1; color:#b34200; font-size:10px; font-weight:800; padding:2px 7px; border-radius:999px;">↻ Por actualizar</span>`
-          : `<span style="display:inline-flex; align-items:center; gap:2px; background:#fef3c7; color:#92400e; font-size:10px; font-weight:800; padding:2px 7px; border-radius:999px;">Sin enviar</span>`)
+          ? `<span style="display:inline-flex; align-items:center; gap:4px; background:#ffede1; border:1px solid #f3cfb7; color:#b34200; font-size:10.5px; font-weight:800; padding:2px 8px; border-radius:999px;">↻ Por actualizar</span>`
+          : `<span style="display:inline-flex; align-items:center; gap:4px; background:#fff7e0; border:1px solid #f2d99b; color:#92400e; font-size:10.5px; font-weight:800; padding:2px 8px; border-radius:999px;"><span style="width:6px;height:6px;border-radius:50%;background:#d97706;"></span>Sin pagar</span>`)
         : (allWeekSent
-          ? `<span style="display:inline-flex; align-items:center; gap:2px; background:#e2f2e0; color:#1b6e1b; font-size:10px; font-weight:800; padding:2px 7px; border-radius:999px;">✓ Pagado</span>`
+          ? `<span style="display:inline-flex; align-items:center; gap:4px; background:#e2f2e0; border:1px solid #c5e2c1; color:#1b6e1b; font-size:10.5px; font-weight:800; padding:2px 8px; border-radius:999px;">✓ Pagado</span>`
           : (weekNeedsUpdate
-            ? `<span style="display:inline-flex; align-items:center; gap:2px; background:#ffede1; color:#b34200; font-size:10px; font-weight:800; padding:2px 7px; border-radius:999px;">↻ Por actualizar</span>`
+            ? `<span style="display:inline-flex; align-items:center; gap:4px; background:#ffede1; border:1px solid #f3cfb7; color:#b34200; font-size:10.5px; font-weight:800; padding:2px 8px; border-radius:999px;">↻ Por actualizar</span>`
             : (currentWeekUnsent
-              ? `<span style="display:inline-flex; align-items:center; gap:2px; background:#fef3c7; color:#92400e; font-size:10px; font-weight:800; padding:2px 7px; border-radius:999px;">Sin enviar</span>`
+              ? `<span style="display:inline-flex; align-items:center; gap:4px; background:#fff7e0; border:1px solid #f2d99b; color:#92400e; font-size:10.5px; font-weight:800; padding:2px 8px; border-radius:999px;"><span style="width:6px;height:6px;border-radius:50%;background:#d97706;"></span>Sin pagar</span>`
               : '')));
 
       const otherPendingRowsHtml = otherPendingWeeks.length > 0 ? `
@@ -623,8 +661,7 @@ export function createCosechaController(lote, containerId = 'dl-cosecha-wrap') {
       ` : '';
 
       const toggleBtnHtml = (isAll) => `
-        <button type="button" id="cos-toggle-view-btn" style="height:34px; padding:0 12px; border-radius:999px; border:1px solid #d5e2d2; background:#eff4ed; color:#1e3e2b; font-size:12px; font-weight:700; display:inline-flex; align-items:center; gap:5px; cursor:pointer; white-space:nowrap; flex-shrink:0; font-family:'Work Sans',sans-serif;">
-          <span class="material-symbols-outlined" style="font-size:16px;">${isAll ? 'calendar_view_week' : 'bar_chart'}</span>
+        <button type="button" id="cos-toggle-view-btn" style="height:34px; padding:0 13px; border-radius:999px; border:1px solid #d5e2d2; background:#ffffff; color:#1e3e2b; font-size:12px; font-weight:700; display:inline-flex; align-items:center; gap:5px; cursor:pointer; white-space:nowrap; flex-shrink:0; font-family:'Work Sans',sans-serif;">
           <span>${isAll ? 'Ver semana' : 'Toda la cosecha'}</span>
         </button>
       `;
@@ -637,7 +674,7 @@ export function createCosechaController(lote, containerId = 'dl-cosecha-wrap') {
           : '<span style="color:#92400e;font-weight:700;">Sin enviar</span>');
 
       const allModeHtml = `
-        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:10px; padding:0 2px;">
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:12px; margin-bottom:10px; padding:0 2px;">
           <span style="font-size:14.5px; font-weight:800; color:#111827;">Toda la cosecha</span>
           ${toggleBtnHtml(true)}
         </div>
@@ -691,68 +728,87 @@ export function createCosechaController(lote, containerId = 'dl-cosecha-wrap') {
       `;
 
       wrap.innerHTML = `
-        <!-- Navegación semanal -->
-        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:10px; padding:0 2px;">
-          <div style="display:flex; align-items:center; gap:6px; min-width:0;">
-            <button type="button" id="cos-prev-week" aria-label="Semana anterior" style="width:34px; height:34px; border-radius:50%; border:1px solid #d5e2d2; background:#f4f7f3; color:#2d3e2c; display:flex; align-items:center; justify-content:center; cursor:pointer; flex-shrink:0;">
-              <span class="material-symbols-outlined" style="font-size:19px;">chevron_left</span>
-            </button>
-            <span style="font-size:13.5px; font-weight:800; color:#111827; white-space:nowrap;">${escapeHtml(formatWeekShortForIso(wsIso))}</span>
-            <button type="button" id="cos-next-week" aria-label="Semana siguiente" style="width:34px; height:34px; border-radius:50%; border:1px solid #d5e2d2; background:#f4f7f3; color:#2d3e2c; display:flex; align-items:center; justify-content:center; cursor:pointer; flex-shrink:0;">
-              <span class="material-symbols-outlined" style="font-size:19px;">chevron_right</span>
-            </button>
-          </div>
-          ${toggleBtnHtml(false)}
-        </div>
-
-        <!-- Franja de 7 días -->
-        <div style="display:grid; grid-template-columns:repeat(7, minmax(0, 1fr)); gap:5px; margin-bottom:8px;">
-          ${days.map(d => {
-            const iso = fmtIso(d);
-            const isSel = iso === selectedDateStr;
-            const isToday = iso === todayIso;
-            const latas = dayTotals.get(iso) || 0;
-            const isStrong = (isDayFilterExplicit && isSel) || (!isDayFilterExplicit && isToday);
-            const pillBg = isStrong ? '#2d3e2c' : (latas > 0 ? '#eef5ec' : '#f4f7f3');
-            const pillBorder = isStrong ? '1px solid #2d3e2c' : (latas > 0 ? '1px solid #c5dcc0' : '1px solid transparent');
-            const pillText = isStrong ? '#ffffff' : '#111827';
-            const dayNumColor = isToday ? '#f97316' : (isStrong ? '#ffffff' : '#111827');
-            return `
-              <button type="button" class="cos-day-pill" data-iso="${iso}" style="display:flex; flex-direction:column; align-items:center; justify-content:center; padding:8px 2px; border-radius:14px; border:${pillBorder}; background:${pillBg}; color:${pillText}; cursor:pointer; font-family:'Work Sans',sans-serif;">
-                <span style="font-size:10px; font-weight:700; opacity:${isStrong ? '0.85' : '0.6'};">${DAYS_SHORT[d.getDay()]}</span>
-                <span style="font-size:14px; font-weight:800; margin:2px 0; color:${dayNumColor};">${d.getDate()}</span>
-                <span style="font-size:10.5px; font-weight:700; color:${isStrong ? '#e5f3e4' : (latas > 0 ? '#1b6e1b' : '#8a9988')}; white-space:nowrap;">${formatLatas(latas, true)}</span>
+        <!-- Header fijo de Cosecha: Navegación semanal + 7 días + Total de la semana -->
+        <div style="position:sticky; top:0; z-index:20; background:#ffffff; padding:4px 0 10px; margin-bottom:2px;">
+          <!-- Navegación semanal -->
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:10px; padding:0 2px;">
+            <div style="display:flex; align-items:center; gap:8px; min-width:0;">
+              <button type="button" id="cos-prev-week" aria-label="Semana anterior" style="width:32px; height:32px; border-radius:50%; border:none; background:#f1f5ef; color:#2d3e2c; display:flex; align-items:center; justify-content:center; cursor:pointer; flex-shrink:0;">
+                <span class="material-symbols-outlined" style="font-size:18px;">chevron_left</span>
               </button>
-            `;
-          }).join('')}
-        </div>
-
-        <!-- Tarjeta Resumen Semanal -->
-        <div style="background:#f2f5f0; border-radius:16px; padding:12px 14px; margin-bottom:16px;">
-          <div style="display:flex; align-items:center; justify-content:space-between; gap:10px;">
-            <div>
-              <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
-                <span style="font-size:11.5px; color:#5a6b58; font-weight:600;">${summaryTitleText}</span>
-                ${summaryBadgeHtml}
-              </div>
-              <div style="font-size:20px; font-weight:800; color:${(showOtherInMain ? otherPendingLatas : weekTotalLatas) > 0 ? '#1b6e1b' : '#111827'}; margin-top:2px;">${summaryLatasText}</div>
+              <span style="font-size:13.5px; font-weight:800; color:#111827; white-space:nowrap;">${escapeHtml(formatWeekShortForIso(wsIso))}</span>
+              <button type="button" id="cos-next-week" ${wsIso >= currentWeekMondayIso ? 'disabled' : ''} aria-label="Semana siguiente" style="width:32px; height:32px; border-radius:50%; border:none; background:#f1f5ef; color:#2d3e2c; display:flex; align-items:center; justify-content:center; cursor:${wsIso >= currentWeekMondayIso ? 'default' : 'pointer'}; opacity:${wsIso >= currentWeekMondayIso ? '0.35' : '1'}; flex-shrink:0;">
+                <span class="material-symbols-outlined" style="font-size:18px;">chevron_right</span>
+              </button>
             </div>
-            <button type="button" id="cos-edit-price-btn" style="background:none; border:none; padding:0; text-align:right; cursor:pointer; font-family:'Work Sans',sans-serif; flex-shrink:0;">
-              <div style="font-size:11.5px; color:#5a6b58; font-weight:600; display:inline-flex; align-items:center; justify-content:flex-end; gap:3px;">
-                <span>Valor por lata</span>
-                <span class="material-symbols-outlined" style="font-size:13px; color:#5a6b58;">edit</span>
-              </div>
-              <div style="font-size:20px; font-weight:800; color:#b34200; margin-top:2px;">L ${precioLata.toLocaleString('es-HN')}</div>
-            </button>
+            ${toggleBtnHtml(false)}
           </div>
-          ${otherPendingRowsHtml}
+
+          <!-- Franja de 7 días -->
+          <div style="display:grid; grid-template-columns:repeat(7, minmax(0, 1fr)); gap:5px; margin-bottom:10px;">
+            ${days.map(d => {
+              const iso = fmtIso(d);
+              const isSel = iso === selectedDateStr;
+              const isToday = iso === todayIso;
+              const latas = dayTotals.get(iso) || 0;
+              const isFuture = iso > todayLimitIso;
+              const isStrong = (isDayFilterExplicit && isSel) || (!isDayFilterExplicit && isToday);
+              const pillBg = isStrong ? '#2d3e2c' : (latas > 0 ? '#eef5ec' : '#f5f7f3');
+              const pillBorder = isStrong ? '1px solid #2d3e2c' : (latas > 0 ? '1px solid #c5dcc0' : '1px solid transparent');
+              const dayLblColor = isStrong ? 'rgba(255,255,255,0.82)' : '#6b7c69';
+              const dayNumColor = isToday ? '#f97316' : (isStrong ? '#ffffff' : '#111827');
+              const latasHtml = latas > 0
+                ? `<span style="margin-top:3px; padding:2px 6px; border-radius:999px; background:${isStrong ? 'rgba(255,255,255,0.18)' : '#ffffff'}; border:${isStrong ? '1px solid rgba(255,255,255,0.22)' : '1px solid #cde0c9'}; font-size:11.5px; font-weight:800; color:${isStrong ? '#ffffff' : '#1b6e1b'}; line-height:1.1; white-space:nowrap;">${formatLatas(latas, true)}</span>`
+                : `<span style="margin-top:3px; font-size:11px; font-weight:700; color:${isStrong ? 'rgba(255,255,255,0.5)' : '#9aa698'}; line-height:1.3;">–</span>`;
+              const dayShortCap = DAYS_SHORT[d.getDay()].charAt(0) + DAYS_SHORT[d.getDay()].slice(1).toLowerCase();
+              return `
+                <button type="button" class="cos-day-pill" data-iso="${iso}" style="display:flex; flex-direction:column; align-items:center; justify-content:center; padding:8px 2px 7px; border-radius:14px; border:${pillBorder}; background:${pillBg}; cursor:pointer; font-family:'Work Sans',sans-serif; ${isFuture && !latas ? 'opacity:0.45;' : ''}">
+                  <span style="font-size:10px; font-weight:700; color:${dayLblColor};">${dayShortCap}</span>
+                  <span style="font-size:15px; font-weight:800; margin:1px 0; color:${dayNumColor}; line-height:1.15;">${d.getDate()}</span>
+                  ${latasHtml}
+                </button>
+              `;
+            }).join('')}
+          </div>
+
+          <!-- Tarjeta Resumen Semanal -->
+          <div style="background:#f4f7f2; border:1px solid #e3ebe0; border-radius:18px; padding:12px 14px;">
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:10px;">
+              <div style="min-width:0;">
+                <div style="font-size:11.5px; color:#5a6b58; font-weight:600;">${summaryTitleText}</div>
+                <div style="margin-top:5px;">
+                  ${(() => {
+                    const totalL = showOtherInMain ? otherPendingLatas : weekTotalLatas;
+                    const lWord = totalL === 1 ? 'lata' : 'latas';
+                    if (totalL <= 0) {
+                      return `<span style="font-size:20px; font-weight:800; color:#111827;">0 latas</span>`;
+                    }
+                    if (allWeekSent && !showOtherInMain) {
+                      return `<span style="display:inline-flex; align-items:center; gap:5px; padding:4px 11px; border-radius:999px; background:#e2f2e0; border:1px solid #c5e2c1; color:#1b6e1b; font-size:13px; font-weight:800; line-height:1.15; flex-wrap:wrap;"><span>✓</span><span style="font-size:16px;">${formatLatas(totalL)}</span><span>${lWord}</span><span style="opacity:0.45;">·</span><span style="font-size:15px;">L ${Math.round(weekTotalPay).toLocaleString('es-HN')}</span></span>`;
+                    }
+                    if ((showOtherInMain && otherHasUpdate) || (!showOtherInMain && weekNeedsUpdate)) {
+                      return `<span style="display:inline-flex; align-items:center; gap:6px; padding:4px 11px; border-radius:999px; background:#ffede1; border:1px solid #f3cfb7; color:#b34200; font-size:13px; font-weight:800; line-height:1.15;"><span>↻</span><span style="font-size:16.5px;">${formatLatas(totalL)}</span><span>${lWord} por actualizar</span></span>`;
+                    }
+                    return `<span style="display:inline-flex; align-items:center; gap:6px; padding:4px 11px; border-radius:999px; background:#fff7e0; border:1px solid #f2d99b; color:#92400e; font-size:13px; font-weight:800; line-height:1.15;"><span style="width:7px;height:7px;border-radius:50%;background:#d97706;flex-shrink:0;"></span><span style="font-size:16.5px; color:#1b6e1b;">${formatLatas(totalL)}</span><span>${lWord} sin pagar</span></span>`;
+                  })()}
+                </div>
+              </div>
+              <button type="button" id="cos-edit-price-btn" style="background:#ffffff; border:1px solid #e0e8de; border-radius:14px; padding:9px 13px; cursor:pointer; font-family:'Work Sans',sans-serif; flex-shrink:0; box-shadow:0 2px 6px rgba(45,62,44,0.06); display:inline-flex; align-items:center; justify-content:center; gap:5px;">
+                <span style="font-size:14px; font-weight:800; color:#b34200; white-space:nowrap;">L ${precioLata.toLocaleString('es-HN')} / lata</span>
+                <span class="material-symbols-outlined" style="font-size:14px; color:#b34200;">edit</span>
+              </button>
+            </div>
+            ${otherPendingRowsHtml}
+          </div>
         </div>
 
         <!-- Por Colaborador -->
         <div>
-          <div style="font-size:11px; font-weight:800; text-transform:uppercase; letter-spacing:0.6px; color:#4a5d48; margin-bottom:8px;">
-            ${showPendingOtherCols ? 'Pendientes por enviar · Toca para ver' : 'Por colaborador · Toca para ver'}
-          </div>
+          ${showPendingOtherCols ? `
+            <div style="font-size:11px; font-weight:800; text-transform:uppercase; letter-spacing:0.6px; color:#4a5d48; margin-bottom:8px;">
+              Pendientes por pagar · Toca para ver
+            </div>
+          ` : ''}
           ${(!showPendingOtherCols && isDayFilterExplicit) ? `
             <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; background:#eef4ed; border:1px solid #d5e2d2; border-radius:12px; padding:7px 12px; margin-bottom:10px;">
               <span style="font-size:12px; font-weight:700; color:#2d3e2c;">Filtrando: ${escapeHtml(selDayLabel)}</span>
@@ -764,29 +820,30 @@ export function createCosechaController(lote, containerId = 'dl-cosecha-wrap') {
             const targetPay = Math.round(Number(col.pay) || 0);
             const prevPay = paid ? Math.round(Number(paid.monto) || 0) : 0;
             const badgeHtml = paid
-              ? '<span style="color:#b34200;font-weight:700;">↻ Por actualizar</span>'
-              : '<span style="color:#92400e;font-weight:700;">Sin enviar</span>';
+              ? ' · <span style="color:#b34200;font-weight:700;">↻ Por actualizar</span>'
+              : '';
             const amountHtml = paid
-              ? `<span style="display:inline-flex; flex-direction:column; align-items:flex-end; line-height:1.1;"><span style="font-size:11px; text-decoration:line-through; color:#6b7280; font-weight:700;">L ${prevPay.toLocaleString('es-HN')}</span><span style="font-size:14px; font-weight:800; color:#b34200;">L ${targetPay.toLocaleString('es-HN')}</span></span>`
-              : `<span style="font-size:14.5px; font-weight:800; color:#b34200;">L ${targetPay.toLocaleString('es-HN')}</span>`;
+              ? `<span style="display:inline-flex; flex-direction:column; align-items:flex-end; padding:4px 9px; border-radius:12px; background:#fff4ec; border:1px solid #f0d3bd; line-height:1.1;"><span style="font-size:10px; text-decoration:line-through; color:#6b7280; font-weight:700;">L ${prevPay.toLocaleString('es-HN')}</span><span style="font-size:14.5px; font-weight:800; color:#b34200;"><span style="font-size:11px; font-weight:700; margin-right:2px;">L</span>${targetPay.toLocaleString('es-HN')}</span></span>`
+              : `<span style="display:inline-flex; align-items:baseline; padding:5px 10px; border-radius:12px; background:#fff4ec; border:1px solid #f0d3bd; font-size:15px; font-weight:800; color:#b34200; letter-spacing:-0.2px; line-height:1; white-space:nowrap;"><span style="font-size:11px; font-weight:700; margin-right:2px;">L</span>${targetPay.toLocaleString('es-HN')}</span>`;
+            const lt = allCollectorTotals.get(String(col.colKey || col.personal_id || col.nombre))?.latas || col.latas;
             return `
-              <div class="cos-pending-col-card" data-ws-iso="${escapeHtml(pw.wsIso)}" data-col-key="${escapeHtml(colKey)}" style="background:#f5f7f3; border-radius:16px; padding:11px 14px; margin-bottom:8px; cursor:pointer; border:1px solid #e6ece4;">
+              <div class="cos-pending-col-card" data-ws-iso="${escapeHtml(pw.wsIso)}" data-col-key="${escapeHtml(colKey)}" style="background:#f6f8f4; border-radius:16px; padding:10px 14px; margin-bottom:8px; cursor:pointer; border:1px solid #e9efe7;">
                 <div style="display:flex; align-items:center; justify-content:space-between; gap:10px;">
-                  <div style="display:flex; align-items:center; gap:12px; min-width:0; flex:1;">
-                    <div style="width:40px; height:40px; border-radius:50%; background:${getAvatarColor(col.nombre)}; color:#ffffff; font-size:14px; font-weight:800; display:flex; align-items:center; justify-content:center; flex-shrink:0;">
+                  <div style="display:flex; align-items:center; gap:11px; min-width:0; flex:1;">
+                    <div style="width:36px; height:36px; border-radius:50%; background:${getAvatarColor(col.nombre)}; color:#ffffff; font-size:13px; font-weight:800; display:flex; align-items:center; justify-content:center; flex-shrink:0;">
                       ${escapeHtml(getInitials(col.nombre))}
                     </div>
                     <div style="min-width:0; flex:1;">
                       <div style="font-size:13.5px; font-weight:700; color:#111827; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(col.nombre)}</div>
-                      <div style="font-size:12px; color:#5a6b58; margin-top:1px;">
-                        <span style="color:${col.latas > 0 ? '#1b6e1b' : '#5a6b58'}; font-weight:800;">${formatLatas(col.latas)} ${col.latas === 1 ? 'lata' : 'latas'}</span> · Sem. ${escapeHtml(pw.weekShort)} · ${badgeHtml}
-                        ${(allCollectorTotals.get(String(col.colKey || col.personal_id || col.nombre)) || null) ? `<div style="font-size:11.5px; color:#5a6b58; margin-top:1px;">Total en el lote: <b style="color:#1b6e1b;">${formatLatas(allCollectorTotals.get(String(col.colKey || col.personal_id || col.nombre)).latas)} latas</b></div>` : ''}
+                      <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap; font-size:12px; color:#5a6b58; margin-top:3px;">
+                        <span>Total latas</span>
+                        <span style="display:inline-flex; align-items:center; padding:1px 8px; border-radius:999px; background:${lt > 0 ? '#e3f1e1' : '#eef1ed'}; color:${lt > 0 ? '#1b6e1b' : '#5a6b58'}; font-size:13px; font-weight:800; line-height:1.15;">${formatLatas(lt)}</span>${badgeHtml}
                       </div>
                     </div>
                   </div>
-                  <div style="display:flex; align-items:center; gap:4px; flex-shrink:0;">
+                  <div style="display:flex; align-items:center; gap:3px; flex-shrink:0;">
                     ${amountHtml}
-                    <span class="material-symbols-outlined" style="font-size:18px; color:#5a6b58;">chevron_right</span>
+                    <span class="material-symbols-outlined" style="font-size:17px; color:#8a9987;">chevron_right</span>
                   </div>
                 </div>
               </div>
@@ -800,19 +857,20 @@ export function createCosechaController(lote, containerId = 'dl-cosecha-wrap') {
               ? ' · <span style="color:#1b6e1b;font-weight:700;">✔ Pagado</span>'
               : (isSentChanged
                 ? ' · <span style="color:#b34200;font-weight:700;">↻ Por actualizar</span>'
-                : (col.pay > 0 ? ' · <span style="color:#92400e;font-weight:700;">Sin enviar</span>' : ''));
+                : '');
             const dayLatas = selDayLatasMap.get(String(col.personal_id || col.nombre)) || 0;
             const dayPay = Math.round(dayLatas * selDayPrice);
             const dispLatas = isDayFilterExplicit ? dayLatas : col.latas;
             const dispPay = isDayFilterExplicit ? dayPay : Math.round(col.pay);
-            const dispDaysText = isDayFilterExplicit
-              ? selDayLabel
-              : (col.days.length > 0
-                ? col.days.map(d => `${DAYS_SHORT[d.dateObj.getDay()]} ${d.dateObj.getDate()}`).join(', ')
-                : `Sem. ${formatWeekShortForIso(wsIso)}`);
+            const shownLatas = isDayFilterExplicit
+              ? dispLatas
+              : (allCollectorTotals.get(String(col.personal_id || col.nombre))?.latas ?? dispLatas);
+            const pillBg = isSentSynced ? '#e7f3e5' : (dispPay > 0 ? '#fff4ec' : '#eef1ed');
+            const pillBorder = isSentSynced ? '#cde4c9' : (dispPay > 0 ? '#f0d3bd' : '#e0e5df');
+            const pillColor = isSentSynced ? '#1b6e1b' : (dispPay > 0 ? '#b34200' : '#6b7280');
             const amountHtml = (!isDayFilterExplicit && isSentChanged && paidInfo)
-              ? `<span style="display:inline-flex; flex-direction:column; align-items:flex-end; line-height:1.1;"><span style="font-size:11px; text-decoration:line-through; color:#6b7280; font-weight:700;">L ${Math.round(paidInfo.monto).toLocaleString('es-HN')}</span><span style="font-size:14px; font-weight:800; color:#b34200;">L ${dispPay.toLocaleString('es-HN')}</span></span>`
-              : `<span style="font-size:14.5px; font-weight:800; color:${dispPay > 0 ? '#b34200' : '#6b7280'};">L ${dispPay.toLocaleString('es-HN')}</span>`;
+              ? `<span style="display:inline-flex; flex-direction:column; align-items:flex-end; padding:4px 9px; border-radius:12px; background:#fff4ec; border:1px solid #f0d3bd; line-height:1.1;"><span style="font-size:10px; text-decoration:line-through; color:#6b7280; font-weight:700;">L ${Math.round(paidInfo.monto).toLocaleString('es-HN')}</span><span style="font-size:14.5px; font-weight:800; color:#b34200;"><span style="font-size:11px; font-weight:700; margin-right:2px;">L</span>${dispPay.toLocaleString('es-HN')}</span></span>`
+              : `<span style="display:inline-flex; align-items:baseline; padding:5px 10px; border-radius:12px; background:${pillBg}; border:1px solid ${pillBorder}; font-size:15px; font-weight:800; color:${pillColor}; letter-spacing:-0.2px; line-height:1; white-space:nowrap;"><span style="font-size:11px; font-weight:700; margin-right:2px;">L</span>${dispPay.toLocaleString('es-HN')}</span>`;
             return `
               <div class="cos-col-swipe-wrap" data-idx="${idx}" data-pid="${escapeHtml(String(col.personal_id || col.nombre))}" style="position:relative; overflow:hidden; border-radius:16px; margin-bottom:8px;">
                 <div class="cos-col-swipe-bg" style="position:absolute; inset:0; background:transparent; display:flex; align-items:center; padding:0 18px; pointer-events:none;">
@@ -821,23 +879,23 @@ export function createCosechaController(lote, containerId = 'dl-cosecha-wrap') {
                     <span>Quitar de lista</span>
                   </div>
                 </div>
-                <div class="cos-col-card" data-idx="${idx}" style="position:relative; z-index:2; background:#f5f7f3; border-radius:16px; padding:11px 14px; cursor:pointer; touch-action:pan-y; user-select:none; -webkit-user-select:none; transition:transform .18s ease;">
+                <div class="cos-col-card" data-idx="${idx}" style="position:relative; z-index:2; background:#f6f8f4; border:1px solid #e9efe7; border-radius:16px; padding:10px 14px; cursor:pointer; touch-action:pan-y; user-select:none; -webkit-user-select:none; transition:transform .18s ease;">
                   <div style="display:flex; align-items:center; justify-content:space-between; gap:10px;">
-                    <div style="display:flex; align-items:center; gap:12px; min-width:0; flex:1;">
-                      <div style="width:40px; height:40px; border-radius:50%; background:${getAvatarColor(col.nombre)}; color:#ffffff; font-size:14px; font-weight:800; display:flex; align-items:center; justify-content:center; flex-shrink:0;">
+                    <div style="display:flex; align-items:center; gap:11px; min-width:0; flex:1;">
+                      <div style="width:36px; height:36px; border-radius:50%; background:${getAvatarColor(col.nombre)}; color:#ffffff; font-size:13px; font-weight:800; display:flex; align-items:center; justify-content:center; flex-shrink:0;">
                         ${escapeHtml(getInitials(col.nombre))}
                       </div>
                       <div style="min-width:0; flex:1;">
                         <div style="font-size:13.5px; font-weight:700; color:#111827; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(col.nombre)}</div>
-                        <div style="font-size:12px; color:#5a6b58; margin-top:1px;">
-                          <span style="color:${dispLatas > 0 ? '#1b6e1b' : '#5a6b58'}; font-weight:800;">${formatLatas(dispLatas)} ${dispLatas === 1 ? 'lata' : 'latas'}</span> · ${escapeHtml(dispDaysText)}${statusHtml}
-                          ${(allCollectorTotals.get(String(col.personal_id || col.nombre)) || null) ? `<div style="font-size:11.5px; color:#5a6b58; margin-top:1px;">Total en el lote: <b style="color:#1b6e1b;">${formatLatas(allCollectorTotals.get(String(col.personal_id || col.nombre)).latas)} latas</b></div>` : ''}
+                        <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap; font-size:12px; color:#5a6b58; margin-top:3px;">
+                          <span>${isDayFilterExplicit ? 'Latas del día' : 'Total latas'}</span>
+                          <span style="display:inline-flex; align-items:center; padding:1px 8px; border-radius:999px; background:${shownLatas > 0 ? '#e3f1e1' : '#eef1ed'}; color:${shownLatas > 0 ? '#1b6e1b' : '#5a6b58'}; font-size:13px; font-weight:800; line-height:1.15;">${formatLatas(shownLatas)}</span>${isDayFilterExplicit ? '' : statusHtml}
                         </div>
                       </div>
                     </div>
-                    <div style="display:flex; align-items:center; gap:4px; flex-shrink:0;">
+                    <div style="display:flex; align-items:center; gap:3px; flex-shrink:0;">
                       ${amountHtml}
-                      <span class="material-symbols-outlined" style="font-size:18px; color:#5a6b58;">chevron_right</span>
+                      <span class="material-symbols-outlined" style="font-size:17px; color:#8a9987;">chevron_right</span>
                     </div>
                   </div>
                 </div>
@@ -898,6 +956,7 @@ export function createCosechaController(lote, containerId = 'dl-cosecha-wrap') {
         loadAndRender();
       });
       document.getElementById('cos-next-week')?.addEventListener('click', () => {
+        if (wsIso >= currentWeekMondayIso) return;
         currentWeekStart.setDate(currentWeekStart.getDate() + 7);
         isDayFilterExplicit = false;
         loadAndRender();
@@ -951,7 +1010,7 @@ export function createCosechaController(lote, containerId = 'dl-cosecha-wrap') {
         const inp = document.getElementById('cos-price-sheet-inp');
         const errEl = document.getElementById('cos-price-sheet-err');
         document.getElementById('cos-price-sheet-cancel')?.addEventListener('click', () => closeModal());
-        document.getElementById('cos-price-sheet-save')?.addEventListener('click', () => {
+        document.getElementById('cos-price-sheet-save')?.addEventListener('click', async () => {
           const num = parseFloat(inp?.value || '');
           if (isNaN(num) || num <= 0) {
             if (errEl) {
@@ -963,6 +1022,13 @@ export function createCosechaController(lote, containerId = 'dl-cosecha-wrap') {
           }
           precioLata = num;
           localStorage.setItem(priceKey, String(num));
+          if (empresaId) {
+            await restFetch('/rest/v1/empresa_config?on_conflict=empresa_id', {
+              method: 'POST',
+              headers: { Prefer: 'resolution=merge-duplicates,return=representation' },
+              body: JSON.stringify({ empresa_id: empresaId, precio_lata: num }),
+            }).catch((err) => console.warn('Error guardando precio_lata en BD:', err));
+          }
           closeModal();
           loadAndRender();
         });
@@ -1209,6 +1275,8 @@ export function createCosechaController(lote, containerId = 'dl-cosecha-wrap') {
 
     let editingDayIso = null;
     let isDirty = false;
+    let autoSaveTimer = null;
+    let autoSaveInFlight = Promise.resolve();
 
     const persistEditedDays = async () => {
       const eid = window._currentEmpresaId || localStorage.getItem('current_empresa_id') || lote?.empresa_id || '';
@@ -1250,10 +1318,61 @@ export function createCosechaController(lote, containerId = 'dl-cosecha-wrap') {
         if (existing?.rowId) {
           const { error: uErr } = await supabase.from('lote_aplicaciones').update(aplPayload).eq('id', existing.rowId);
           if (uErr) throw uErr;
+          weekRecordsByDate.set(iso, { rowId: existing.rowId, precio_lata: dayPrice, registros: prevRegs });
         } else if (prevRegs.length > 0) {
-          const { error: iErr } = await supabase.from('lote_aplicaciones').insert([aplPayload]);
+          const { data: insRows, error: iErr } = await supabase.from('lote_aplicaciones').insert([aplPayload]);
           if (iErr) throw iErr;
+          const insId = Array.isArray(insRows) ? insRows[0]?.id : insRows?.id;
+          weekRecordsByDate.set(iso, { rowId: insId || null, precio_lata: dayPrice, registros: prevRegs });
         }
+        initialDayMap.set(iso, newVal);
+      }
+
+      // Si este colaborador ya fue enviado a Cuentas esta semana, sincronizar automáticamente el gasto sin pedir "Actualizar"
+      if (paidInfo?.id) {
+        const syncedLatas = days.reduce((s, d) => s + (editDayMap.get(fmtIso(d)) || 0), 0);
+        const syncedPay = days.reduce((s, d) => {
+          const iso = fmtIso(d);
+          const l = editDayMap.get(iso) || 0;
+          const p = weekRecordsByDate.get(iso)?.precio_lata || precioLata;
+          return s + Math.round(l * p);
+        }, 0);
+        const weekTitle = getWeekTitleFull();
+        const newDesc = `Cosecha ${weekTitle} · ${col.nombre} (${formatLatas(syncedLatas)} ${syncedLatas === 1 ? 'lata' : 'latas'}) ${refTag}`;
+        if (syncedPay > 0) {
+          const { error: gErr } = await supabase.from('gastos').update({ monto: syncedPay, descripcion: newDesc }).eq('id', paidInfo.id);
+          if (gErr) throw gErr;
+          weekPaidMap.set(refTag, { id: paidInfo.id, monto: syncedPay, descripcion: newDesc });
+        } else {
+          const { error: dErr } = await supabase.from('gastos').delete().eq('id', paidInfo.id);
+          if (dErr) throw dErr;
+          weekPaidMap.delete(refTag);
+        }
+        window.clearScreenCache?.('gastos');
+      }
+      window.clearScreenCache?.('personal');
+      isDirty = false;
+    };
+
+    const scheduleAutoSave = () => {
+      isDirty = true;
+      if (autoSaveTimer) clearTimeout(autoSaveTimer);
+      autoSaveTimer = setTimeout(() => {
+        autoSaveTimer = null;
+        autoSaveInFlight = autoSaveInFlight
+          .then(() => persistEditedDays())
+          .catch((err) => console.warn('Auto-save latas error:', err));
+      }, 350);
+    };
+
+    const flushAutoSave = async () => {
+      if (autoSaveTimer) {
+        clearTimeout(autoSaveTimer);
+        autoSaveTimer = null;
+      }
+      await autoSaveInFlight.catch(() => {});
+      if (isDirty) {
+        await persistEditedDays();
       }
     };
 
@@ -1269,19 +1388,13 @@ export function createCosechaController(lote, containerId = 'dl-cosecha-wrap') {
       const paidMonto = paidInfo ? Math.round(paidInfo.monto) : null;
       const needsUpdate = Boolean(paidInfo && (paidMonto !== Math.round(totalPay) || isDirty));
 
+      const effectivePrice = totalLatas > 0 ? Math.round(totalPay / totalLatas) : precioLata;
+      const colList = Array.isArray(collectorSummaries) && collectorSummaries.length > 0 ? collectorSummaries : [col];
+      const curColIdx = Math.max(0, colList.findIndex(c => String(c.personal_id || c.nombre) === colKey));
+      const canSwitchCol = colList.length > 1;
+
       showModal('', `
         <div style="display:flex; flex-direction:column; gap:12px;">
-          <!-- Navegación semanal -->
-          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:0 8px;">
-            <button type="button" id="cos-col-prev-w" aria-label="Semana anterior" style="width:36px; height:36px; border-radius:50%; border:none; background:#eff4ed; color:#2d3e2c; display:flex; align-items:center; justify-content:center; cursor:pointer;">
-              <span class="material-symbols-outlined" style="font-size:20px;">chevron_left</span>
-            </button>
-            <span style="font-size:14px; font-weight:800; color:#111827;">${escapeHtml(getWeekRangeLabel())}</span>
-            <button type="button" id="cos-col-next-w" aria-label="Semana siguiente" style="width:36px; height:36px; border-radius:50%; border:none; background:#eff4ed; color:#2d3e2c; display:flex; align-items:center; justify-content:center; cursor:pointer;">
-              <span class="material-symbols-outlined" style="font-size:20px;">chevron_right</span>
-            </button>
-          </div>
-
           <!-- Tarjeta Resumen del Colaborador -->
           <div style="background:#f3f5f1; border-radius:16px; padding:12px 14px; display:flex; align-items:center; justify-content:space-between; gap:10px;">
             <div>
@@ -1289,7 +1402,7 @@ export function createCosechaController(lote, containerId = 'dl-cosecha-wrap') {
               <div style="font-size:20px; font-weight:800; color:${totalLatas > 0 ? '#1b6e1b' : '#111827'}; margin-top:2px;">${formatLatas(totalLatas)} ${totalLatas === 1 ? 'lata' : 'latas'}</div>
             </div>
             <div style="text-align:right;">
-              <div style="font-size:11.5px; color:#5a6b58; font-weight:600;">${formatLatas(totalLatas)} × L${precioLata.toLocaleString('es-HN')} · ${paidInfo ? (needsUpdate ? `En Cuentas: L ${paidMonto.toLocaleString('es-HN')}` : 'En Cuentas') : 'Por pagar'}</div>
+              <div style="font-size:11.5px; color:#5a6b58; font-weight:600;">${formatLatas(totalLatas)} × L${effectivePrice.toLocaleString('es-HN')} · ${paidInfo ? (needsUpdate ? `En Cuentas: L ${paidMonto.toLocaleString('es-HN')}` : 'En Cuentas') : 'Por pagar'}</div>
               <div style="font-size:20px; font-weight:800; color:${totalPay > 0 ? '#b34200' : '#1b6e1b'}; margin-top:2px;">L ${totalPay.toLocaleString('es-HN')}</div>
             </div>
           </div>
@@ -1298,34 +1411,64 @@ export function createCosechaController(lote, containerId = 'dl-cosecha-wrap') {
             Toca cualquier día para editar las latas
           </div>
 
-          <!-- Desglose diario con barras y edición inline -->
-          <div style="display:flex; flex-direction:column;">
-            ${days.map((d, i) => {
+          <!-- Desglose diario con tarjetas M3, barras y edición inline -->
+          <div style="display:flex; flex-direction:column; gap:8px; padding-bottom:12px;">
+            ${days.map((d) => {
               const iso = fmtIso(d);
               const l = editDayMap.get(iso) || 0;
-              const pct = l > 0 ? Math.max(8, Math.round((l / maxDayLatas) * 100)) : 0;
+              const dayPrice = weekRecordsByDate.get(iso)?.precio_lata || effectivePrice;
+              const dayPay = Math.round(l * dayPrice);
+              const pct = l > 0 ? Math.max(10, Math.round((l / maxDayLatas) * 100)) : 0;
               const isEd = editingDayIso === iso;
+              const todayIsoModal = fmtIso(new Date());
+              const isTodayDay = iso === todayIsoModal;
+              const isFutureDay = iso > todayIsoModal;
               const whole = Math.floor(l);
               const frac = Math.round((l - whole) * 4) / 4;
-              const rowWrapStyle = isEd
-                ? 'background:#fff7f0; border:1.5px solid #e8a472; border-radius:14px; padding:9px 10px; margin:4px 0;'
-                : `${i < 6 ? 'border-bottom:1px solid #f0f3ef;' : ''} padding:9px 2px;`;
-              const dayLblColor = isEd ? '#b34200' : '#4a5d48';
-              const dayLblWeight = isEd ? '800' : '700';
-              const barTrackBg = isEd ? '#f6dfd0' : '#e7ece5';
+
+              const cardBg = isEd ? '#fff7f0' : (l > 0 ? '#f4f7f2' : '#fafbf9');
+              const cardBorder = isEd
+                ? '1.5px solid #e8a472'
+                : (isTodayDay ? '1.5px solid #2d3e2c' : (l > 0 ? '1px solid #e2eadf' : '1px solid #edf0ec'));
+              const badgeBg = isEd ? '#fde7d6' : (l > 0 ? '#e1eee0' : '#eef1ed');
+              const badgeColor = isEd ? '#b34200' : (l > 0 ? '#2d3e2c' : '#6b7869');
+              const barTrackBg = isEd ? '#f6dfd0' : '#e3eae1';
               const barFillBg = isEd ? '#b34200' : '#2e7d32';
-              const latasLblColor = isEd ? '#b34200' : (l > 0 ? '#111827' : '#9ca3af');
+
               return `
-                <div style="${rowWrapStyle}">
-                  <div class="cos-col-day-row" data-iso="${iso}" style="display:flex; align-items:center; gap:12px; cursor:pointer; user-select:none;">
-                    <span style="font-size:12px; font-weight:${dayLblWeight}; color:${dayLblColor}; width:52px; flex-shrink:0;">${DAYS_SHORT[d.getDay()]} ${d.getDate()}</span>
-                    <div style="flex:1; height:7px; background:${barTrackBg}; border-radius:999px; overflow:hidden;">
-                      ${pct > 0 ? `<div style="width:${pct}%; height:100%; background:${barFillBg}; border-radius:999px;"></div>` : ''}
+                <div style="background:${cardBg}; border:${cardBorder}; border-radius:16px; padding:10px 12px; transition:background .15s ease; ${isFutureDay && l <= 0 ? 'opacity:0.48;' : ''}">
+                  <div class="${isFutureDay && l <= 0 ? '' : 'cos-col-day-row'}" data-iso="${iso}" style="display:flex; align-items:center; gap:12px; cursor:${isFutureDay && l <= 0 ? 'default' : 'pointer'}; user-select:none;">
+                    <div style="width:44px; height:44px; border-radius:12px; background:${badgeBg}; color:${badgeColor}; display:flex; flex-direction:column; align-items:center; justify-content:center; flex-shrink:0; line-height:1.05;">
+                      <span style="font-size:9.5px; font-weight:800; letter-spacing:0.4px; text-transform:uppercase;">${DAYS_SHORT[d.getDay()]}</span>
+                      <span style="font-size:15px; font-weight:800; margin-top:1px;">${d.getDate()}</span>
                     </div>
-                    <span style="font-size:13px; font-weight:800; color:${latasLblColor}; width:70px; text-align:right; flex-shrink:0; white-space:nowrap;">${l > 0 ? `${formatLatas(l)} ${l === 1 ? 'lata' : 'latas'}` : '–'}</span>
+                    <div style="flex:1; min-width:0; display:flex; flex-direction:column; gap:6px;">
+                      <div style="display:flex; align-items:center; justify-content:space-between; gap:6px;">
+                        <span style="font-size:11.5px; font-weight:700; color:${isEd ? '#b34200' : (l > 0 ? '#3f523d' : '#8a9688')};">
+                          ${isTodayDay ? 'Hoy' : (l > 0 ? 'Registrado' : (isFutureDay ? 'Día futuro' : 'Sin corte'))}
+                        </span>
+                        <span style="font-size:11.5px; font-weight:700; color:${dayPay > 0 ? '#b34200' : '#9ca3af'};">
+                          ${dayPay > 0 ? `L ${dayPay.toLocaleString('es-HN')}` : ''}
+                        </span>
+                      </div>
+                      <div style="width:100%; height:9px; background:${barTrackBg}; border-radius:999px; overflow:hidden;">
+                        ${pct > 0 ? `<div style="width:${pct}%; height:100%; background:${barFillBg}; border-radius:999px;"></div>` : ''}
+                      </div>
+                    </div>
+                    ${l > 0 ? `
+                      <div style="min-width:58px; height:44px; padding:0 12px; border-radius:12px; background:${isEd ? '#fde7d6' : '#ffffff'}; border:${isEd ? '1px solid #f0c29e' : '1px solid #dce7d8'}; display:flex; align-items:center; justify-content:center; flex-shrink:0;">
+                        <span style="font-size:22px; font-weight:800; color:${isEd ? '#b34200' : '#1b6e1b'}; white-space:nowrap; letter-spacing:-0.4px; line-height:1;">${formatLatas(l)}</span>
+                      </div>
+                    ` : (isFutureDay ? `
+                      <span style="font-size:12px; font-weight:700; color:#9ca3af; padding:0 8px;">–</span>
+                    ` : `
+                      <div style="height:36px; padding:0 12px; border-radius:999px; background:${isEd ? '#fde7d6' : '#ffffff'}; border:${isEd ? '1.5px solid #e8a472' : '1.5px dashed #a8b9a5'}; display:inline-flex; align-items:center; justify-content:center; gap:3px; flex-shrink:0;">
+                        <span style="font-size:12px; font-weight:700; color:${isEd ? '#b34200' : '#2d3e2c'}; white-space:nowrap;">+ Agregar</span>
+                      </div>
+                    `)}
                   </div>
                   ${isEd ? `
-                    <div style="margin-top:9px; background:#ffffff; border:1px solid #f0c9ad; border-radius:14px; padding:10px 12px;">
+                    <div style="margin-top:10px; background:#ffffff; border:1px solid #f0c9ad; border-radius:14px; padding:10px 12px;">
                       <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:8px;">
                         <span style="font-size:11.5px; font-weight:700; color:#4a5d48;">Latas completas</span>
                         <div style="display:flex; align-items:center; gap:12px;">
@@ -1359,77 +1502,45 @@ export function createCosechaController(lote, containerId = 'dl-cosecha-wrap') {
           h3.style.flex = '1';
           h3.style.minWidth = '0';
           h3.innerHTML = `
-            <div style="display:flex; align-items:center; gap:12px; min-width:0;">
-              <div style="width:42px; height:42px; border-radius:50%; background:${getAvatarColor(col.nombre)}; color:#ffffff; font-size:14.5px; font-weight:800; display:flex; align-items:center; justify-content:center; flex-shrink:0;">
+            <div style="display:flex; align-items:center; gap:8px; min-width:0;">
+              ${canSwitchCol ? `
+                <button type="button" id="cos-col-prev-person" aria-label="Colaborador anterior" style="width:32px; height:32px; border-radius:50%; border:none; background:#eff4ed; color:#2d3e2c; display:flex; align-items:center; justify-content:center; cursor:pointer; flex-shrink:0;">
+                  <span class="material-symbols-outlined" style="font-size:18px;">chevron_left</span>
+                </button>
+              ` : ''}
+              <div style="width:38px; height:38px; border-radius:50%; background:${getAvatarColor(col.nombre)}; color:#ffffff; font-size:13.5px; font-weight:800; display:flex; align-items:center; justify-content:center; flex-shrink:0;">
                 ${escapeHtml(getInitials(col.nombre))}
               </div>
               <div style="min-width:0; flex:1;">
-                <div style="font-size:16px; font-weight:800; color:#111827; line-height:1.2; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(col.nombre)}</div>
-                <div style="font-size:12px; font-weight:500; color:#5a6b58; margin-top:2px;">Cosecha · ${escapeHtml(String(lote.nombre || '').replace(/\bcafe\b/gi, 'Café'))}</div>
+                <div style="font-size:15px; font-weight:800; color:#111827; line-height:1.2; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(col.nombre)}</div>
+                <div style="font-size:11.5px; font-weight:500; color:#5a6b58; margin-top:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${canSwitchCol ? `${curColIdx + 1}/${colList.length} · ` : ''}Cosecha · ${escapeHtml(String(lote.nombre || '').replace(/\bcafe\b/gi, 'Café'))}</div>
               </div>
+              ${canSwitchCol ? `
+                <button type="button" id="cos-col-next-person" aria-label="Siguiente colaborador" style="width:32px; height:32px; border-radius:50%; border:none; background:#eff4ed; color:#2d3e2c; display:flex; align-items:center; justify-content:center; cursor:pointer; flex-shrink:0; margin-right:4px;">
+                  <span class="material-symbols-outlined" style="font-size:18px;">chevron_right</span>
+                </button>
+              ` : ''}
             </div>
           `;
         }
       }
 
-      const modalBodyEl = document.getElementById('modal-body');
-      if (modalBodyEl) {
-        const footerDiv = document.createElement('div');
-        footerDiv.style.cssText = 'flex-shrink:0; background:#ffffff; padding:12px 0 4px; border-top:1px solid #eef2ee;';
-        if (paidInfo && needsUpdate) {
-          footerDiv.innerHTML = `
-            <button type="button" id="cos-col-update-btn" style="width:100%; height:44px; border-radius:999px; border:none; background:#b34200; color:#ffffff; font-size:13.5px; font-weight:700; cursor:pointer;">
-              Actualizar en Cuentas (L ${paidMonto.toLocaleString('es-HN')} → L ${totalPay.toLocaleString('es-HN')})
-            </button>
-          `;
-        } else if (paidInfo) {
-          footerDiv.innerHTML = `
-            <button type="button" disabled style="width:100%; height:44px; border-radius:999px; border:1px solid #d5e2d2; background:#eff4ed; color:#1b6e1b; font-size:14px; font-weight:700;">
-              ✔ Ya enviado a Cuentas · L ${totalPay.toLocaleString('es-HN')}
-            </button>
-          `;
-        } else if (isDirty) {
-          footerDiv.innerHTML = `
-            <div style="display:grid; grid-template-columns:1fr 1.35fr; gap:8px;">
-              <button type="button" id="cos-col-save-only-btn" style="height:44px; border-radius:999px; border:1.5px solid #2d3e2c; background:#ffffff; color:#2d3e2c; font-size:13.5px; font-weight:700; cursor:pointer;">
-                Guardar latas
-              </button>
-              <button type="button" id="cos-col-send-btn" ${totalPay <= 0 ? 'disabled' : ''} style="height:44px; border-radius:999px; border:none; background:${totalPay > 0 ? '#2d3e2c' : '#c5cec3'}; color:#ffffff; font-size:13.5px; font-weight:700; cursor:${totalPay > 0 ? 'pointer' : 'default'};">
-                Enviar · L ${totalPay.toLocaleString('es-HN')}
-              </button>
-            </div>
-          `;
-        } else {
-          footerDiv.innerHTML = `
-            <button type="button" id="cos-col-send-btn" ${totalPay <= 0 ? 'disabled' : ''} style="width:100%; height:44px; border-radius:999px; border:none; background:${totalPay > 0 ? '#2d3e2c' : '#c5cec3'}; color:#ffffff; font-size:14px; font-weight:700; cursor:${totalPay > 0 ? 'pointer' : 'default'};">
-              Enviar a Cuentas · L ${totalPay.toLocaleString('es-HN')}
-            </button>
-          `;
-        }
-        modalBodyEl.appendChild(footerDiv);
-      }
       document.getElementById('modal-container')?.classList.add('modal-sheet-expanded');
 
       let savingOnExit = false;
       const saveAndClose = async () => {
         if (savingOnExit) return;
-        if (isDirty) {
-          savingOnExit = true;
-          isDirty = false;
-          try {
-            await persistEditedDays();
-            closeModal();
-            window.Snackbar?.show(`✔ Latas actualizadas para ${col.nombre}`);
-            await loadAndRender();
-          } catch (err) {
-            window.Snackbar?.show('Error guardando latas: ' + (err.message || err), { type: 'error' });
-            closeModal();
-          } finally {
-            savingOnExit = false;
-          }
-          return;
+        savingOnExit = true;
+        try {
+          await flushAutoSave();
+          closeModal();
+          await loadAndRender();
+        } catch (err) {
+          window.Snackbar?.show('Error guardando latas: ' + (err.message || err), { type: 'error' });
+          closeModal();
+        } finally {
+          savingOnExit = false;
         }
-        closeModal();
       };
 
       const closeBtnEl = document.getElementById('close-modal');
@@ -1448,23 +1559,25 @@ export function createCosechaController(lote, containerId = 'dl-cosecha-wrap') {
         };
       }
 
-      document.getElementById('cos-col-prev-w')?.addEventListener('click', async () => {
-        if (isDirty) {
-          isDirty = false;
-          await persistEditedDays().catch(() => {});
-        }
-        currentWeekStart.setDate(currentWeekStart.getDate() - 7);
+      document.getElementById('cos-col-prev-person')?.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        if (!canSwitchCol) return;
+        await flushAutoSave().catch(() => {});
         await loadAndRender();
-        openCollectorDetailModal(colObj);
+        const listNow = Array.isArray(collectorSummaries) && collectorSummaries.length > 0 ? collectorSummaries : colList;
+        const idxNow = Math.max(0, listNow.findIndex(c => String(c.personal_id || c.nombre) === colKey));
+        const prevCol = listNow[(idxNow - 1 + listNow.length) % listNow.length];
+        if (prevCol) openCollectorDetailModal(prevCol);
       });
-      document.getElementById('cos-col-next-w')?.addEventListener('click', async () => {
-        if (isDirty) {
-          isDirty = false;
-          await persistEditedDays().catch(() => {});
-        }
-        currentWeekStart.setDate(currentWeekStart.getDate() + 7);
+      document.getElementById('cos-col-next-person')?.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        if (!canSwitchCol) return;
+        await flushAutoSave().catch(() => {});
         await loadAndRender();
-        openCollectorDetailModal(colObj);
+        const listNow = Array.isArray(collectorSummaries) && collectorSummaries.length > 0 ? collectorSummaries : colList;
+        const idxNow = Math.max(0, listNow.findIndex(c => String(c.personal_id || c.nombre) === colKey));
+        const nextCol = listNow[(idxNow + 1) % listNow.length];
+        if (nextCol) openCollectorDetailModal(nextCol);
       });
 
       document.querySelectorAll('.cos-col-day-row').forEach(r => {
@@ -1480,7 +1593,7 @@ export function createCosechaController(lote, containerId = 'dl-cosecha-wrap') {
           const cur = editDayMap.get(iso) || 0;
           const whole = Math.floor(cur);
           editDayMap.set(iso, Math.max(0, whole - 1) + (cur - whole));
-          isDirty = true;
+          scheduleAutoSave();
           renderModal();
         });
       });
@@ -1490,7 +1603,7 @@ export function createCosechaController(lote, containerId = 'dl-cosecha-wrap') {
           const cur = editDayMap.get(iso) || 0;
           const whole = Math.floor(cur);
           editDayMap.set(iso, (whole + 1) + (cur - whole));
-          isDirty = true;
+          scheduleAutoSave();
           renderModal();
         });
       });
@@ -1500,7 +1613,7 @@ export function createCosechaController(lote, containerId = 'dl-cosecha-wrap') {
           const f = parseFloat(b.dataset.frac || '0') || 0;
           const cur = editDayMap.get(iso) || 0;
           editDayMap.set(iso, Math.floor(cur) + f);
-          isDirty = true;
+          scheduleAutoSave();
           renderModal();
         });
       });
@@ -1583,11 +1696,13 @@ export function createCosechaController(lote, containerId = 'dl-cosecha-wrap') {
   };
 
   const openRegisterDayModal = (dateIso = selectedDateStr || fmtIso(new Date())) => {
-    let activeIso = dateIso;
+    const todayMaxIso = fmtIso(new Date());
+    let activeIso = dateIso > todayMaxIso ? todayMaxIso : dateIso;
     const parts = activeIso.split('-').map(Number);
     const dObj = new Date(parts[0], (parts[1] || 1) - 1, parts[2] || 1);
     const niceDate = `${DAYS_FULL[dObj.getDay()]} ${dObj.getDate()} ${MONTHS_SHORT[dObj.getMonth()]}`;
     const existing = weekRecordsByDate.get(activeIso);
+    let currentRowId = existing?.rowId || null;
     const dayPrice = existing?.precio_lata || precioLata;
     const existingMap = new Map();
     const extraExisting = [];
@@ -1618,208 +1733,94 @@ export function createCosechaController(lote, containerId = 'dl-cosecha-wrap') {
       })
     ];
 
-    let activeIdx = 0;
-    let isDirty = false;
-
-    const shortFirstTwo = (fullName) => {
-      const partsN = String(fullName || '').trim().split(/\s+/);
-      return partsN.slice(0, 2).join(' ');
-    };
-
     const getWorkerLatas = (w) => w.whole + (w.frac * 0.25);
 
-    showModal('Cosecha · Registrar latas de café', `
-      <div id="cos-reg-root" style="display:flex; flex-direction:column; gap:10px;">
-        <!-- Bloque superior fijo: fecha + encabezado + tarjeta del colaborador activo -->
-        <div id="cos-reg-sticky-top" style="position:sticky; top:0; z-index:4; background:#ffffff; padding-bottom:8px; display:flex; flex-direction:column; gap:10px;">
-          <!-- Navegación de fecha -->
-          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:0 4px;">
-            <button type="button" id="cos-reg-prev-day" aria-label="Día anterior" style="width:36px; height:36px; border-radius:50%; border:none; background:#eff4ed; color:#2d3e2c; display:flex; align-items:center; justify-content:center; cursor:pointer;">
-              <span class="material-symbols-outlined" style="font-size:20px;">chevron_left</span>
-            </button>
-            <span style="font-size:15px; font-weight:800; color:#111827;">${escapeHtml(niceDate)}</span>
-            <button type="button" id="cos-reg-next-day" aria-label="Día siguiente" style="width:36px; height:36px; border-radius:50%; border:none; background:#eff4ed; color:#2d3e2c; display:flex; align-items:center; justify-content:center; cursor:pointer;">
-              <span class="material-symbols-outlined" style="font-size:20px;">chevron_right</span>
-            </button>
-          </div>
-
-          <!-- Encabezado lista + Total del día -->
-          <div style="display:flex; align-items:center; justify-content:space-between; padding:0 2px;">
-            <span style="font-size:11px; font-weight:800; letter-spacing:0.5px; color:#5a6b58; text-transform:uppercase;">Latas de cada colaborador</span>
-            <span id="cos-reg-day-total" style="font-size:13.5px; font-weight:800; color:#111827;"></span>
-          </div>
-
-          <!-- Tarjeta fija del colaborador activo -->
-          <div id="cos-active-card-slot"></div>
-        </div>
-
-        <!-- Lista desplazable del resto de colaboradores -->
-        <div id="cos-workers-list" style="display:flex; flex-direction:column; gap:9px;"></div>
-      </div>
-    `);
-
-    const modalBodyEl = document.getElementById('modal-body');
-    if (modalBodyEl) {
-      const footerDiv = document.createElement('div');
-      footerDiv.style.cssText = 'flex-shrink:0; background:#ffffff; padding:10px 0 4px; border-top:1px solid #eef2ee; display:flex; flex-direction:column; gap:8px;';
-      footerDiv.innerHTML = `
-        <div id="cos-unsaved-warn" style="display:none; font-size:12px; font-weight:700; color:#ba1a1a; text-align:center;">
-          Guarda los cambios antes de cambiar de día
-        </div>
-        <div style="display:grid; grid-template-columns:1fr 1.8fr; gap:10px;">
-          <button type="button" id="cos-modal-cancel" style="height:44px; border-radius:999px; border:1px solid #d5e2d2; background:#ffffff; color:#2d3e2c; font-size:14px; font-weight:700; cursor:pointer;">Cancelar</button>
-          <button type="button" id="cos-modal-save" style="height:44px; border-radius:999px; border:none; background:#2d3e2c; color:#ffffff; font-size:14px; font-weight:700; cursor:pointer; transition:background .2s;">Guardar el día</button>
-        </div>
-      `;
-      modalBodyEl.appendChild(footerDiv);
-    }
-    document.getElementById('modal-container')?.classList.add('modal-sheet-expanded');
-
-    const renderWorkersAccordion = () => {
-      const activeSlot = document.getElementById('cos-active-card-slot');
-      const listEl = document.getElementById('cos-workers-list');
-      const totalEl = document.getElementById('cos-reg-day-total');
-      if (!listEl || !activeSlot) return;
-
-      const sumDay = workers.reduce((s, w) => s + getWorkerLatas(w), 0);
-      const isToday = activeIso === fmtIso(new Date());
-      if (totalEl) totalEl.textContent = `${isToday ? 'Hoy' : 'Total'}: ${formatLatas(sumDay)}`;
-
-      if (!workers.length) {
-        activeSlot.innerHTML = '';
-        listEl.innerHTML = `<div style="padding:20px; text-align:center; color:#6b7280; font-size:13px;">No hay colaboradores registrados. Usa <b>+ Agregar colaborador</b>.</div>`;
-        return;
-      }
-
-      const w = workers[activeIdx] || workers[0];
-      const latasVal = getWorkerLatas(w);
-      const prevDisabled = activeIdx === 0;
-      const nextWorker = workers[activeIdx + 1] || null;
-      const fracOptions = [
-        { f: 0, label: '0' },
-        { f: 1, label: '¼' },
-        { f: 2, label: '½' },
-        { f: 3, label: '¾' }
-      ];
-
-      activeSlot.innerHTML = `
-        <div style="background:#e9f0e7; border:1.5px solid #2d3e2c; border-radius:18px; padding:14px;">
-          <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:12px;">
-            <div style="display:flex; align-items:center; gap:10px; min-width:0; flex:1;">
-              <div style="width:38px; height:38px; border-radius:50%; background:${getAvatarColor(w.nombre)}; color:#ffffff; font-size:13px; font-weight:800; display:flex; align-items:center; justify-content:center; flex-shrink:0;">
-                ${escapeHtml(getInitials(w.nombre))}
-              </div>
-              <div style="min-width:0; flex:1;">
-                <div style="font-size:13.5px; font-weight:800; color:#111827; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(w.nombre)}</div>
-                <div style="font-size:11.5px; color:#5a6b58;">Colaborador ${activeIdx + 1} de ${workers.length}</div>
-              </div>
-            </div>
-            <div style="font-size:16px; font-weight:800; color:#111827; white-space:nowrap;">${formatLatas(latasVal)} latas</div>
-          </div>
-
-          <div style="font-size:11.5px; font-weight:600; color:#5a6b58; margin-bottom:6px;">Latas completas</div>
-          <div style="display:flex; align-items:center; justify-content:center; gap:20px; margin-bottom:12px;">
-            <button type="button" id="cos-whole-minus" style="width:42px; height:42px; border-radius:50%; border:1.5px solid #9db09a; background:#ffffff; color:#2d3e2c; font-size:22px; font-weight:700; display:flex; align-items:center; justify-content:center; cursor:pointer;">−</button>
-            <span style="font-size:26px; font-weight:800; color:#111827; min-width:44px; text-align:center;">${w.whole}</span>
-            <button type="button" id="cos-whole-plus" style="width:42px; height:42px; border-radius:50%; border:none; background:#2d3e2c; color:#ffffff; font-size:22px; font-weight:700; display:flex; align-items:center; justify-content:center; cursor:pointer;">+</button>
-          </div>
-
-          <div style="font-size:11.5px; font-weight:600; color:#5a6b58; margin-bottom:6px;">Fracción</div>
-          <div style="display:grid; grid-template-columns:repeat(4, 1fr); gap:8px; margin-bottom:12px;">
-            ${fracOptions.map(opt => {
-              const act = w.frac === opt.f;
-              return `<button type="button" class="cos-frac-pill" data-frac="${opt.f}" style="height:36px; border-radius:999px; border:1px solid ${act ? '#2d3e2c' : '#c9d8c6'}; background:${act ? '#2d3e2c' : '#ffffff'}; color:${act ? '#ffffff' : '#111827'}; font-size:14px; font-weight:800; cursor:pointer;">${opt.label}</button>`;
-            }).join('')}
-          </div>
-
-          <div style="display:flex; align-items:center; gap:8px; padding-top:10px; border-top:1px solid #d5e2d2;">
-            <button type="button" id="cos-nav-prev" ${prevDisabled ? 'disabled' : ''} style="height:36px; padding:0 14px; border-radius:999px; border:1px solid #b5c7b2; background:#ffffff; color:${prevDisabled ? '#9ca3af' : '#2d3e2c'}; font-size:12.5px; font-weight:700; cursor:${prevDisabled ? 'default' : 'pointer'}; white-space:nowrap;">
-              ‹ Anterior
-            </button>
-            <button type="button" id="cos-nav-next" style="flex:1; height:36px; padding:0 14px; border-radius:999px; border:none; background:#2d3e2c; color:#ffffff; font-size:12.5px; font-weight:700; cursor:pointer; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
-              ${nextWorker ? `Siguiente: ${escapeHtml(shortFirstTwo(nextWorker.nombre))} ›` : 'Listo ✓'}
-            </button>
-          </div>
-        </div>
-      `;
-
-      listEl.innerHTML = workers.map((item, idx) => {
-        if (idx === activeIdx) return '';
-        const itemLatas = getWorkerLatas(item);
-        return `
-          <div class="cos-acc-collapsed" data-idx="${idx}" style="background:#f3f5f1; border-radius:16px; padding:11px 14px; display:flex; align-items:center; justify-content:space-between; gap:10px; cursor:pointer;">
-            <div style="display:flex; align-items:center; gap:11px; min-width:0; flex:1;">
-              <div style="width:36px; height:36px; border-radius:50%; background:${getAvatarColor(item.nombre)}; color:#ffffff; font-size:12.5px; font-weight:800; display:flex; align-items:center; justify-content:center; flex-shrink:0;">
-                ${escapeHtml(getInitials(item.nombre))}
-              </div>
-              <span style="font-size:13.5px; font-weight:700; color:#111827; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(item.nombre)}</span>
-            </div>
-            <div style="display:flex; align-items:center; gap:4px; flex-shrink:0;">
-              <span style="font-size:13.5px; font-weight:800; color:#111827;">${formatLatas(itemLatas)} latas</span>
-              <span class="material-symbols-outlined" style="font-size:18px; color:#5a6b58;">keyboard_arrow_down</span>
-            </div>
-          </div>
-        `;
-      }).join('');
-
-      listEl.querySelectorAll('.cos-acc-collapsed').forEach(el => {
-        el.addEventListener('click', () => {
-          activeIdx = parseInt(el.dataset.idx, 10) || 0;
-          renderWorkersAccordion();
-        });
-      });
-
-      document.getElementById('cos-whole-minus')?.addEventListener('click', () => {
-        if (workers[activeIdx].whole > 0) {
-          workers[activeIdx].whole--;
-          isDirty = true;
-          renderWorkersAccordion();
-        }
-      });
-      document.getElementById('cos-whole-plus')?.addEventListener('click', () => {
-        workers[activeIdx].whole++;
-        isDirty = true;
-        renderWorkersAccordion();
-      });
-      activeSlot.querySelectorAll('.cos-frac-pill').forEach(btn => {
-        btn.addEventListener('click', () => {
-          workers[activeIdx].frac = parseInt(btn.dataset.frac, 10) || 0;
-          isDirty = true;
-          renderWorkersAccordion();
-        });
-      });
-      document.getElementById('cos-nav-prev')?.addEventListener('click', () => {
-        if (activeIdx > 0) {
-          activeIdx--;
-          renderWorkersAccordion();
-        }
-      });
-      document.getElementById('cos-nav-next')?.addEventListener('click', () => {
-        if (activeIdx < workers.length - 1) {
-          activeIdx++;
-          renderWorkersAccordion();
-        } else {
-          document.getElementById('cos-modal-save')?.focus();
-        }
+    const sortWorkers = () => {
+      workers.sort((a, b) => {
+        const la = getWorkerLatas(a);
+        const lb = getWorkerLatas(b);
+        if ((la > 0) !== (lb > 0)) return lb > 0 ? 1 : -1;
+        if (lb !== la) return lb - la;
+        return String(a.nombre || '').localeCompare(String(b.nombre || ''));
       });
     };
+    sortWorkers();
 
-    renderWorkersAccordion();
+    let editingWorkerId = null;
+    let isDirty = false;
+    let autoSaveTimer = null;
+    let autoSaveInFlight = Promise.resolve();
 
-    const shiftModalDay = (delta) => {
-      if (isDirty) {
-        const saveBtn = document.getElementById('cos-modal-save');
-        const warnEl = document.getElementById('cos-unsaved-warn');
-        if (saveBtn) {
-          saveBtn.style.background = '#ba1a1a';
-          saveBtn.style.boxShadow = '0 0 0 3px rgba(186, 26, 26, 0.25)';
+    const persistDayRecords = async () => {
+      const registros = workers
+        .map(w => ({ personal_id: w.id, nombre: w.nombre, latas: getWorkerLatas(w) }))
+        .filter(r => r.latas > 0);
+      const totalLatas = registros.reduce((s, r) => s + r.latas, 0);
+      const eid = window._currentEmpresaId || localStorage.getItem('current_empresa_id') || lote?.empresa_id || '';
+
+      if (registros.length === 0) {
+        if (currentRowId) {
+          const { error: dErr } = await supabase.from('lote_aplicaciones').delete().eq('id', currentRowId);
+          if (dErr) throw dErr;
+          currentRowId = null;
+          weekRecordsByDate.delete(activeIso);
         }
-        if (warnEl) warnEl.style.display = 'block';
-        return;
+      } else {
+        const payload = {
+          empresa_id: eid,
+          lote_id: lote.id,
+          fecha: activeIso,
+          tipo: 'Cosecha',
+          metodo: 'Corte manual',
+          producto: 'Corte de café',
+          dosis: `${formatLatas(totalLatas)} latas`,
+          operador: registros.map(r => r.nombre).join(', '),
+          personal_ids: registros.map(r => r.personal_id).filter(id => id && !String(id).startsWith('extra_')),
+          estado: 'Aplicada',
+          observaciones: '[COSECHA_JSON]' + JSON.stringify({ precio_lata: dayPrice, registros })
+        };
+        if (currentRowId) {
+          const { error: uErr } = await supabase.from('lote_aplicaciones').update(payload).eq('id', currentRowId);
+          if (uErr) throw uErr;
+        } else {
+          const { data: insRows, error: iErr } = await supabase.from('lote_aplicaciones').insert([payload]);
+          if (iErr) throw iErr;
+          currentRowId = (Array.isArray(insRows) ? insRows[0]?.id : insRows?.id) || null;
+        }
+        weekRecordsByDate.set(activeIso, { rowId: currentRowId, precio_lata: dayPrice, registros });
       }
+      window.clearScreenCache?.('personal');
+      isDirty = false;
+    };
+
+    const scheduleDayAutoSave = () => {
+      isDirty = true;
+      if (autoSaveTimer) clearTimeout(autoSaveTimer);
+      autoSaveTimer = setTimeout(() => {
+        autoSaveTimer = null;
+        autoSaveInFlight = autoSaveInFlight
+          .then(() => persistDayRecords())
+          .catch((err) => console.warn('Auto-save día error:', err));
+      }, 350);
+    };
+
+    const flushDayAutoSave = async () => {
+      if (autoSaveTimer) {
+        clearTimeout(autoSaveTimer);
+        autoSaveTimer = null;
+      }
+      await autoSaveInFlight.catch(() => {});
+      if (isDirty) {
+        await persistDayRecords();
+      }
+    };
+
+    const shiftModalDay = async (delta) => {
       const nextD = new Date(dObj);
       nextD.setDate(nextD.getDate() + delta);
       const nextIso = fmtIso(nextD);
+      if (nextIso > todayMaxIso) return;
+      await flushDayAutoSave().catch(() => {});
       selectedDateStr = nextIso;
       const nextMon = getMonday(nextD);
       if (fmtIso(nextMon) !== fmtIso(currentWeekStart)) {
@@ -1827,66 +1828,217 @@ export function createCosechaController(lote, containerId = 'dl-cosecha-wrap') {
         closeModal();
         loadAndRender().then(() => openRegisterDayModal(nextIso));
       } else {
+        await loadAndRender();
         openRegisterDayModal(nextIso);
       }
     };
 
-    document.getElementById('cos-reg-prev-day')?.addEventListener('click', () => shiftModalDay(-1));
-    document.getElementById('cos-reg-next-day')?.addEventListener('click', () => shiftModalDay(1));
+    const renderDayModal = () => {
+      const sumDay = workers.reduce((s, w) => s + getWorkerLatas(w), 0);
+      const sumPay = Math.round(sumDay * dayPrice);
+      const maxWorkerLatas = Math.max(1, ...workers.map(w => getWorkerLatas(w)));
+      const isToday = activeIso === fmtIso(new Date());
 
-    document.getElementById('cos-modal-cancel')?.addEventListener('click', () => closeModal());
-    document.getElementById('cos-modal-save')?.addEventListener('click', async () => {
-      const saveBtn = document.getElementById('cos-modal-save');
-      const registros = workers
-        .map(w => ({ personal_id: w.id, nombre: w.nombre, latas: getWorkerLatas(w) }))
-        .filter(r => r.latas > 0);
+      showModal('', `
+        <div style="display:flex; flex-direction:column; gap:12px;">
+          <!-- Tarjeta Resumen del Día -->
+          <div style="background:#f3f5f1; border-radius:16px; padding:12px 14px; display:flex; align-items:center; justify-content:space-between; gap:10px;">
+            <div>
+              <div style="font-size:11.5px; color:#5a6b58; font-weight:600;">${isToday ? 'Recolectado hoy' : 'Recolectado en el día'}</div>
+              <div style="font-size:20px; font-weight:800; color:${sumDay > 0 ? '#1b6e1b' : '#111827'}; margin-top:2px;">${formatLatas(sumDay)} ${sumDay === 1 ? 'lata' : 'latas'}</div>
+            </div>
+            <div style="text-align:right;">
+              <div style="font-size:11.5px; color:#5a6b58; font-weight:600;">${formatLatas(sumDay)} × L${dayPrice.toLocaleString('es-HN')}</div>
+              <div style="font-size:20px; font-weight:800; color:${sumPay > 0 ? '#b34200' : '#1b6e1b'}; margin-top:2px;">L ${sumPay.toLocaleString('es-HN')}</div>
+            </div>
+          </div>
 
-      if (saveBtn) {
-        saveBtn.disabled = true;
-        saveBtn.textContent = 'Guardando...';
+          <div style="font-size:10.5px; font-weight:700; text-transform:uppercase; letter-spacing:0.5px; color:#5a6b58;">
+            Toca cualquier colaborador para editar las latas
+          </div>
+
+          <!-- Lista de colaboradores con tarjetas M3 -->
+          <div style="display:flex; flex-direction:column; gap:8px; padding-bottom:12px;">
+            ${workers.length === 0 ? `
+              <div style="padding:24px; text-align:center; color:#6b7280; font-size:13px;">No hay colaboradores registrados.</div>
+            ` : workers.map((w, idx) => {
+              const l = getWorkerLatas(w);
+              const wPay = Math.round(l * dayPrice);
+              const pct = l > 0 ? Math.max(10, Math.round((l / maxWorkerLatas) * 100)) : 0;
+              const isEd = editingWorkerId === w.id;
+
+              const cardBg = isEd ? '#fff7f0' : (l > 0 ? '#f4f7f2' : '#fafbf9');
+              const cardBorder = isEd
+                ? '1.5px solid #e8a472'
+                : (l > 0 ? '1px solid #e2eadf' : '1px solid #edf0ec');
+              const barTrackBg = isEd ? '#f6dfd0' : '#e3eae1';
+              const barFillBg = isEd ? '#b34200' : '#2e7d32';
+
+              return `
+                <div style="background:${cardBg}; border:${cardBorder}; border-radius:16px; padding:10px 12px; transition:background .15s ease;">
+                  <div class="cos-reg-worker-row" data-idx="${idx}" style="display:flex; align-items:center; gap:12px; cursor:pointer; user-select:none;">
+                    <div style="width:42px; height:42px; border-radius:50%; background:${getAvatarColor(w.nombre)}; color:#ffffff; font-size:13.5px; font-weight:800; display:flex; align-items:center; justify-content:center; flex-shrink:0;">
+                      ${escapeHtml(getInitials(w.nombre))}
+                    </div>
+                    <div style="flex:1; min-width:0; display:flex; flex-direction:column; gap:6px;">
+                      <div style="display:flex; align-items:center; justify-content:space-between; gap:6px;">
+                        <span style="font-size:13px; font-weight:700; color:${isEd ? '#b34200' : '#111827'}; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
+                          ${escapeHtml(w.nombre)}
+                        </span>
+                        <span style="font-size:11.5px; font-weight:700; color:${wPay > 0 ? '#b34200' : '#9ca3af'}; flex-shrink:0;">
+                          ${wPay > 0 ? `L ${wPay.toLocaleString('es-HN')}` : ''}
+                        </span>
+                      </div>
+                      <div style="width:100%; height:9px; background:${barTrackBg}; border-radius:999px; overflow:hidden;">
+                        ${pct > 0 ? `<div style="width:${pct}%; height:100%; background:${barFillBg}; border-radius:999px;"></div>` : ''}
+                      </div>
+                    </div>
+                    ${l > 0 ? `
+                      <div style="min-width:58px; height:44px; padding:0 12px; border-radius:12px; background:${isEd ? '#fde7d6' : '#ffffff'}; border:${isEd ? '1px solid #f0c29e' : '1px solid #dce7d8'}; display:flex; align-items:center; justify-content:center; flex-shrink:0;">
+                        <span style="font-size:22px; font-weight:800; color:${isEd ? '#b34200' : '#1b6e1b'}; white-space:nowrap; letter-spacing:-0.4px; line-height:1;">${formatLatas(l)}</span>
+                      </div>
+                    ` : `
+                      <div style="height:36px; padding:0 12px; border-radius:999px; background:${isEd ? '#fde7d6' : '#ffffff'}; border:${isEd ? '1.5px solid #e8a472' : '1.5px dashed #a8b9a5'}; display:inline-flex; align-items:center; justify-content:center; gap:3px; flex-shrink:0;">
+                        <span style="font-size:12px; font-weight:700; color:${isEd ? '#b34200' : '#2d3e2c'}; white-space:nowrap;">+ Agregar</span>
+                      </div>
+                    `}
+                  </div>
+                  ${isEd ? `
+                    <div style="margin-top:10px; background:#ffffff; border:1px solid #f0c9ad; border-radius:14px; padding:10px 12px;">
+                      <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:8px;">
+                        <span style="font-size:11.5px; font-weight:700; color:#4a5d48;">Latas completas</span>
+                        <div style="display:flex; align-items:center; gap:12px;">
+                          <button type="button" class="cos-reg-dec" data-idx="${idx}" style="width:34px; height:34px; border-radius:50%; border:1.5px solid #b5c7b2; background:#ffffff; color:#2d3e2c; font-size:19px; font-weight:700; cursor:pointer; display:flex; align-items:center; justify-content:center;">−</button>
+                          <span style="font-size:19px; font-weight:800; color:#111827; min-width:24px; text-align:center;">${w.whole}</span>
+                          <button type="button" class="cos-reg-inc" data-idx="${idx}" style="width:34px; height:34px; border-radius:50%; border:none; background:#2d3e2c; color:#ffffff; font-size:19px; font-weight:700; cursor:pointer; display:flex; align-items:center; justify-content:center;">+</button>
+                        </div>
+                      </div>
+                      <div style="display:grid; grid-template-columns:repeat(4,1fr); gap:6px;">
+                        ${[{ f: 0, l: '0' }, { f: 1, l: '¼' }, { f: 2, l: '½' }, { f: 3, l: '¾' }].map(opt => {
+                          const act = w.frac === opt.f;
+                          return `<button type="button" class="cos-reg-frac" data-idx="${idx}" data-frac="${opt.f}" style="height:32px; border-radius:999px; border:1px solid ${act ? '#2d3e2c' : '#d5e2d2'}; background:${act ? '#2d3e2c' : '#ffffff'}; color:${act ? '#ffffff' : '#111827'}; font-size:13px; font-weight:700; cursor:pointer;">${opt.l}</button>`;
+                        }).join('')}
+                      </div>
+                    </div>
+                  ` : ''}
+                </div>
+              `;
+            }).join('')}
+          </div>
+        </div>
+      `);
+
+      const modalHeader = document.querySelector('#modal-body .modal-header');
+      if (modalHeader) {
+        modalHeader.style.marginBottom = '10px';
+        modalHeader.style.paddingBottom = '6px';
+        const h3 = modalHeader.querySelector('h3');
+        if (h3) {
+          h3.style.margin = '0';
+          h3.style.flex = '1';
+          h3.style.minWidth = '0';
+          h3.innerHTML = `
+            <div style="display:flex; align-items:center; gap:8px; min-width:0;">
+              <button type="button" id="cos-reg-prev-day" aria-label="Día anterior" style="width:32px; height:32px; border-radius:50%; border:none; background:#eff4ed; color:#2d3e2c; display:flex; align-items:center; justify-content:center; cursor:pointer; flex-shrink:0;">
+                <span class="material-symbols-outlined" style="font-size:18px;">chevron_left</span>
+              </button>
+              <div style="min-width:0; flex:1; text-align:center;">
+                <div style="font-size:15px; font-weight:800; color:#111827; line-height:1.2; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(niceDate)}</div>
+                <div style="font-size:11.5px; font-weight:500; color:#5a6b58; margin-top:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">Registrar latas · ${escapeHtml(String(lote.nombre || '').replace(/\bcafe\b/gi, 'Café'))}</div>
+              </div>
+              <button type="button" id="cos-reg-next-day" ${activeIso >= todayMaxIso ? 'disabled' : ''} aria-label="Día siguiente" style="width:32px; height:32px; border-radius:50%; border:none; background:#eff4ed; color:#2d3e2c; display:flex; align-items:center; justify-content:center; cursor:${activeIso >= todayMaxIso ? 'default' : 'pointer'}; opacity:${activeIso >= todayMaxIso ? '0.35' : '1'}; flex-shrink:0; margin-right:4px;">
+                <span class="material-symbols-outlined" style="font-size:18px;">chevron_right</span>
+              </button>
+            </div>
+          `;
+        }
       }
 
-      try {
-        const eid = window._currentEmpresaId || localStorage.getItem('current_empresa_id') || lote?.empresa_id || '';
-        const totalLatas = registros.reduce((s, r) => s + r.latas, 0);
-        if (registros.length === 0) {
-          if (existing?.rowId) {
-            const { error: dErr } = await supabase.from('lote_aplicaciones').delete().eq('id', existing.rowId);
-            if (dErr) throw dErr;
-          }
-        } else {
-          const payload = {
-            lote_id: lote.id,
-            fecha: activeIso,
-            tipo: 'Cosecha',
-            metodo: 'Corte manual',
-            producto: 'Corte de café',
-            dosis: `${formatLatas(totalLatas)} latas`,
-            operador: registros.map(r => r.nombre).join(', '),
-            personal_ids: registros.map(r => r.personal_id).filter(id => id && !String(id).startsWith('extra_')),
-            estado: 'Aplicada',
-            observaciones: '[COSECHA_JSON]' + JSON.stringify({ precio_lata: dayPrice, registros })
-          };
-          if (existing?.rowId) {
-            const { error: uErr } = await supabase.from('lote_aplicaciones').update(payload).eq('id', existing.rowId);
-            if (uErr) throw uErr;
-          } else {
-            const { error: iErr } = await supabase.from('lote_aplicaciones').insert([payload]);
-            if (iErr) throw iErr;
-          }
+      document.getElementById('modal-container')?.classList.add('modal-sheet-expanded');
+
+      let savingOnExit = false;
+      const saveAndCloseDay = async () => {
+        if (savingOnExit) return;
+        savingOnExit = true;
+        try {
+          await flushDayAutoSave();
+          closeModal();
+          await loadAndRender();
+        } catch (err) {
+          window.Snackbar?.show('Error guardando latas: ' + (err.message || err), { type: 'error' });
+          closeModal();
+        } finally {
+          savingOnExit = false;
         }
-        window.clearScreenCache?.('personal');
-        closeModal();
-        window.Snackbar?.show('✔ Día guardado correctamente');
-        await loadAndRender();
-      } catch (err) {
-        window.Snackbar?.show('Error guardando latas: ' + (err.message || err), { type: 'error' });
-        if (saveBtn) {
-          saveBtn.disabled = false;
-          saveBtn.textContent = 'Guardar el día';
-        }
+      };
+
+      const closeBtnEl = document.getElementById('close-modal');
+      if (closeBtnEl) {
+        const freshClose = closeBtnEl.cloneNode(true);
+        closeBtnEl.replaceWith(freshClose);
+        freshClose.addEventListener('click', (e) => {
+          e.stopPropagation();
+          saveAndCloseDay();
+        });
       }
-    });
+      const modalOverlayEl = document.getElementById('modal-container');
+      if (modalOverlayEl) {
+        modalOverlayEl.onclick = (e) => {
+          if (e.target === modalOverlayEl) saveAndCloseDay();
+        };
+      }
+
+      document.getElementById('cos-reg-prev-day')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        shiftModalDay(-1);
+      });
+      document.getElementById('cos-reg-next-day')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        shiftModalDay(1);
+      });
+
+      document.querySelectorAll('.cos-reg-worker-row').forEach(r => {
+        r.addEventListener('click', () => {
+          const idx = parseInt(r.dataset.idx, 10);
+          const clickedId = workers[idx]?.id ?? null;
+          editingWorkerId = editingWorkerId === clickedId ? null : clickedId;
+          if (editingWorkerId === null) sortWorkers();
+          renderDayModal();
+        });
+      });
+      document.querySelectorAll('.cos-reg-dec').forEach(b => {
+        b.addEventListener('click', () => {
+          const idx = parseInt(b.dataset.idx, 10);
+          if (workers[idx] && workers[idx].whole > 0) {
+            workers[idx].whole--;
+            scheduleDayAutoSave();
+            renderDayModal();
+          }
+        });
+      });
+      document.querySelectorAll('.cos-reg-inc').forEach(b => {
+        b.addEventListener('click', () => {
+          const idx = parseInt(b.dataset.idx, 10);
+          if (workers[idx]) {
+            workers[idx].whole++;
+            scheduleDayAutoSave();
+            renderDayModal();
+          }
+        });
+      });
+      document.querySelectorAll('.cos-reg-frac').forEach(b => {
+        b.addEventListener('click', () => {
+          const idx = parseInt(b.dataset.idx, 10);
+          if (workers[idx]) {
+            workers[idx].frac = parseInt(b.dataset.frac, 10) || 0;
+            scheduleDayAutoSave();
+            renderDayModal();
+          }
+        });
+      });
+    };
+
+    renderDayModal();
   };
 
   let isSendingWeek = false;
@@ -1903,13 +2055,14 @@ export function createCosechaController(lote, containerId = 'dl-cosecha-wrap') {
     const newSum = activePendingWeeks.reduce((s, w) => s + w.targetTotal, 0);
     const weeksLabel = activePendingWeeks.map(w => w.weekTitleFull || `Semana ${w.weekShort}`).join(', ');
     const confirmMsg = isUpdateFlow
-      ? `¿Actualizar en Cuentas <b>${totalCount}</b> ${totalCount === 1 ? 'pago de cosecha' : 'pagos de cosecha'} (<b>L ${prevSum.toLocaleString('es-HN')} → L ${newSum.toLocaleString('es-HN')}</b>)?<br><small style="color:#5a6b58;">${escapeHtml(weeksLabel)}</small>`
-      : `¿Enviar a Cuentas <b>${totalCount}</b> ${totalCount === 1 ? 'pago de cosecha' : 'pagos de cosecha'} (<b>L ${newSum.toLocaleString('es-HN')}</b>)?<br><small style="color:#5a6b58;">${escapeHtml(weeksLabel)}</small>`;
+      ? `¿Actualizar en Cuentas <b>${totalCount}</b> ${totalCount === 1 ? 'pago de cosecha' : 'pagos de cosecha'} (<b>L ${prevSum.toLocaleString('es-HN')} → L ${newSum.toLocaleString('es-HN')}</b>)?<br><small style="color:#5a6b58;">${escapeHtml(weeksLabel)} · Se sincroniza directo con Café Cortero</small>`
+      : `¿Enviar a Cuentas <b>${totalCount}</b> ${totalCount === 1 ? 'pago de cosecha' : 'pagos de cosecha'} (<b>L ${newSum.toLocaleString('es-HN')}</b>)?<br><small style="color:#5a6b58;">${escapeHtml(weeksLabel)} · Se envía directo a Café Cortero</small>`;
 
     window.Snackbar?.confirm(
       confirmMsg,
       async () => {
         if (isSendingWeek) return;
+        const shouldSyncCafeCortero = true;
         isSendingWeek = true;
         const gastosBtn = document.getElementById('lote-footer-cos-gastos');
         if (gastosBtn) {
@@ -1948,13 +2101,45 @@ export function createCosechaController(lote, containerId = 'dl-cosecha-wrap') {
             }
           }
 
+          let cafeSyncedCount = 0;
+          let cafeErrorMsg = '';
+          if (shouldSyncCafeCortero) {
+            for (const w of activePendingWeeks) {
+              if ((Number(w.targetTotal) || 0) <= 0) continue;
+              try {
+                await syncCosechaToCafeCortero({
+                  refId: `cosecha_${lote.id}_${w.wsIso}`,
+                  loteNombre: lote.nombre || '',
+                  weekLabel: `Sem. ${w.weekShort}`,
+                  precioLata,
+                  totalLatas: w.totalLatas,
+                  totalMonto: w.targetTotal,
+                  colaboradores: w.allCols || [],
+                  metodoPago: 'Efectivo',
+                });
+                cafeSyncedCount++;
+              } catch (cafeErr) {
+                cafeErrorMsg = cafeErr?.message || String(cafeErr);
+                console.warn('[sync-cafe-cortero]', cafeErr);
+              }
+            }
+          }
+
           window.clearScreenCache?.('gastos');
           window.clearScreenCache?.('personal');
-          window.Snackbar?.show(
-            isUpdateFlow
-              ? `✔ Actualizado en Cuentas (L ${prevSum.toLocaleString('es-HN')} → L ${newSum.toLocaleString('es-HN')})`
-              : `✔ Enviado a Cuentas: ${totalCount === 1 ? '1 pago de cosecha' : `${totalCount} pagos de cosecha`}`
-          );
+          if (cafeErrorMsg) {
+            window.Snackbar?.show(
+              `✔ Guardado en Cuentas, pero Café Cortero falló: ${cafeErrorMsg}`,
+              { type: 'error' }
+            );
+          } else {
+            const cafeSuffix = cafeSyncedCount > 0 ? ' y Café Cortero' : '';
+            window.Snackbar?.show(
+              isUpdateFlow
+                ? `✔ Actualizado en Cuentas${cafeSuffix} (L ${prevSum.toLocaleString('es-HN')} → L ${newSum.toLocaleString('es-HN')})`
+                : `✔ Enviado a Cuentas${cafeSuffix}: ${totalCount === 1 ? '1 pago de cosecha' : `${totalCount} pagos de cosecha`}`
+            );
+          }
           await loadAndRender();
         } catch (err) {
           window.Snackbar?.show('Error sincronizando con Cuentas: ' + (err.message || err), { type: 'error' });

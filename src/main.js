@@ -850,6 +850,7 @@ document.addEventListener('DOMContentLoaded', () => {
         'potreros',
         'ganado',
         'gastos',
+        'personal',
         'configuracion',
         'asistente'
     ]);

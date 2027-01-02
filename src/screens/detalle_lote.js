@@ -353,7 +353,7 @@ export async function renderDetalleLote(id, { embeddedInSheet = false } = {}) {
 
           <!-- Top: Info del Lote, Variedad, Plantas, Árboles y Mapa Satelital (solo en vista principal, en sheet muestra solo el mapa del lote) -->
           ${embeddedInSheet ? (hasMap ? `
-            <div id="dl-embedded-sheet-map-wrap" style="position: relative; width: 100%; height: 175px; border-radius: 16px; overflow: hidden; border: 1.5px solid #dce5da; margin-bottom: 14px; box-shadow: 0 3px 12px rgba(0,0,0,0.06);">
+            <div id="dl-embedded-sheet-map-wrap" style="display: ${localStorage.getItem('finca_lote_map_visible') === '0' ? 'none' : 'block'}; position: relative; width: 100%; height: 175px; border-radius: 16px; overflow: hidden; border: 1.5px solid #dce5da; margin-bottom: 14px; box-shadow: 0 3px 12px rgba(0,0,0,0.06);">
               <div id="dl-map-container" data-coords='${lote.coordenadas_json || ''}' style="width: 100%; height: 100%; min-height: 175px;"></div>
               <div style="position: absolute; bottom: 8px; right: 10px; background: rgba(0,0,0,0.68); backdrop-filter: blur(4px); color: #fff; padding: 3px 9px; border-radius: 8px; font-size: 11px; font-weight: 700; z-index: 400; pointer-events: none; display: flex; align-items: center; gap: 4px;">
                 <span class="material-symbols-outlined" style="font-size: 13px;">location_on</span> ${lote.area_ha || 0} Ha
@@ -1193,6 +1193,7 @@ export function initDetalleLote(id) {
             map.setView(bounds.getCenter(), map.getZoom(), { animate: false });
           };
 
+          window._refitDlEmbeddedMap = fitMapToPolygon;
           fitMapToPolygon();
           setTimeout(fitMapToPolygon, 200);
           setTimeout(fitMapToPolygon, 500);
